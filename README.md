@@ -389,22 +389,35 @@ Then click **Reconnect** in the extension popup; it re-pairs itself.
 
 ## Performance
 
-Windows 11, Edge 157, i7, 14 tabs open. Median of three runs, extension channel, daemon warm:
+Windows 11, Edge 157, extension channel, daemon warm. Median of seven runs.
 
-| Action | Time |
+| Action | Light page | Heavy page |
+|---|---|---|
+| `browser tabs` | 198 ms | 225 ms |
+| `browser text` | 192 ms | 236 ms |
+| `browser js` | 192 ms | 235 ms |
+| `browser snap` | 195 ms | 228 ms |
+
+About **71 ms of every number is Node starting up**. The actual browser round trip is ~120–160 ms. Cold start — daemon not running — is 0.72 s, most of it the browser handshake.
+
+| Desktop (PowerShell + UIA) | Time |
 |---|---|
-| `browser tabs` | **0.13 s** |
-| `browser text` | 0.14 s |
-| `browser js` | 0.14 s |
-| `browser snap` | 0.19 s |
-| `browser shot` | 0.19 s |
-| Browser command, cold start | 1.6 – 4.8 s |
-| `desktop windows` | 0.76 s |
-| `desktop click` | 0.81 s |
-| `desktop snap` (Calculator, ~50 nodes) | 0.87 s |
+| `desktop windows` | 770 ms |
+| `desktop snap` (Calculator, 36 controls) | 889 ms |
+| `desktop click` | 769 ms |
 | `desktop app` (launch + select) | 2.3 s |
 
-The gap between warm and cold is the browser handshake. Keeping the connection in the daemon is what removes it.
+Desktop commands pay for a PowerShell process each time; that floor is the price of needing no Python, no pip, and no native module.
+
+**Why snapshots instead of screenshots.** On the same page:
+
+| Representation | Size |
+|---|---|
+| Full accessibility tree (582 nodes) | 239.6 KB |
+| `nimblehand browser snap` | 3.7 KB (**65×** smaller) |
+| Screenshot, PNG | 201 KB (275 KB as base64) |
+
+Fifty to sixty times fewer tokens, and the result can be clicked by name instead of by coordinate.
 
 ---
 

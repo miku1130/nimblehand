@@ -387,22 +387,35 @@ nimblehand browser tabs   # 生成新令牌并启动守护进程
 
 ## 实机实测
 
-Windows 11、Edge 157、i7、14 个标签页。扩展通道、守护进程热态，三次取中位数：
+Windows 11、Edge 157，扩展通道，守护进程热态，七次取中位数。
 
-| 动作 | 耗时 |
+| 动作 | 轻页面 | 重页面 |
+|---|---|---|
+| `browser tabs` | 198 ms | 225 ms |
+| `browser text` | 192 ms | 236 ms |
+| `browser js` | 192 ms | 235 ms |
+| `browser snap` | 195 ms | 228 ms |
+
+**每个数字里约 71 ms 是 Node 自身启动**，真正的浏览器往返是 120–160 ms。冷启动（守护进程不在）0.72 秒，大头是浏览器握手。
+
+| 桌面通道（PowerShell + UIA） | 耗时 |
 |---|---|
-| `browser tabs` | **0.13 秒** |
-| `browser text` | 0.14 秒 |
-| `browser js` | 0.14 秒 |
-| `browser snap` | 0.19 秒 |
-| `browser shot` | 0.19 秒 |
-| 浏览器命令（冷启） | 1.6 – 4.8 秒 |
-| `desktop windows` | 0.76 秒 |
-| `desktop click` | 0.81 秒 |
-| `desktop snap`（计算器，约 50 节点） | 0.87 秒 |
+| `desktop windows` | 770 ms |
+| `desktop snap`（计算器，36 个控件） | 889 ms |
+| `desktop click` | 769 ms |
 | `desktop app`（启动并选中） | 2.3 秒 |
 
-热态与冷启的差距就是浏览器握手。把连接留在守护进程里，这一块开销就消失了。
+桌面命令每条要付一次 PowerShell 进程开销，这就是「不需要 Python、不需要 pip、不需要原生模块」的代价。
+
+**为什么用快照而不是截图。** 同一个页面：
+
+| 表示方式 | 体积 |
+|---|---|
+| 完整无障碍树（582 节点） | 239.6 KB |
+| `nimblehand browser snap` | 3.7 KB（小 **65 倍**） |
+| 截图 PNG | 201 KB（base64 后 275 KB） |
+
+token 少五十到六十倍，而且结果能按名字点击，不用按坐标猜。
 
 ---
 
