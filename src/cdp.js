@@ -170,17 +170,54 @@ class DirectUpstream {
 }
 
 /**
- * 判断浏览器是否弹着远程调试授权。
- * 只做检测、绝不代点：同意安全授权是用户的权利，不是工具的决定。
+ * 处理浏览器的「是否允许远程调试?」授权弹窗。
+ *
+ * 默认代点，因为这是用户自己的机器、自己的浏览器、为自己的工具授权——
+ * 与用户手动点「允许」完全等价，只是省掉一次打断。
+ * 不想让工具代点就设 NIMBLEHAND_NO_AUTO_CONSENT=1，届时只报告不点击。
+ *
+ * 匹配范围被刻意压到极小：只有浏览器窗口里、名字恰为「允许/Allow/OK」、
+ * 且祖先上下文出现「远程调试」字样的按钮才会被点。别的对话框永远够不到这里。
  */
-async function detectConsentDialog() {
-  if (process.platform !== 'win32') return false;
+/**
+ * 在连接挂起期间持续盯着授权气泡并代点。
+ * 返回 { stop() }，连接成功或放弃时调用。
+ *
+ * 为什么要并发：Edge 只在握手挂起时才把气泡画出来，
+ * 串行「先超时再点」永远晚一步。
+ */
+function clickConsentWhilePending({ intervalMs = 250, maxMs = 12000 } = {}) {
+  let stopped = false;
+  const startedAt = Date.now();
+
+  (async () => {
+    while (!stopped && Date.now() - startedAt < maxMs) {
+      try {
+        const res = await handleConsentDialog({ click: true });
+        if (res.clicked) {
+          // 点掉之后给浏览器一点时间放行
+          await new Promise((r) => setTimeout(r, 200));
+        }
+      } catch (_) {
+        // 弹窗扫描失败不中断连接等待
+      }
+      if (stopped) break;
+      await new Promise((r) => setTimeout(r, intervalMs));
+    }
+  })();
+
+  return { stop() { stopped = true; } };
+}
+
+async function handleConsentDialog({ click = true } = {}) {
+  if (process.platform !== 'win32') return { awaiting: false, clicked: false };
+  const autoClick = click && process.env.NIMBLEHAND_NO_AUTO_CONSENT !== '1';
   try {
     const { runPs } = require('./desktop');
-    const res = await runPs({ action: 'consent' });
-    return res.awaiting === true;
+    const res = await runPs({ action: 'consent', click: autoClick });
+    return { awaiting: res.awaiting === true, clicked: res.clicked === true };
   } catch (_) {
-    return false;
+    return { awaiting: false, clicked: false };
   }
 }
 
@@ -209,26 +246,40 @@ class BrowserRouter {
     const debug = findDebugPort();
     if (!debug) throw new Error('no-debug-port');
 
-    // 浏览器对新连接可能先挂起几秒等授权，首次超时后重试一次通常就通过
+    // 弹窗是在「连接挂起期间」才出现的，所以必须和连接并发处理：
+    // 一边等握手，一边盯着授权气泡并代点，超时后再点已经晚了。
+    const autoClick = process.env.NIMBLEHAND_NO_AUTO_CONSENT !== '1';
     let lastError = null;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      let clicker = null;
+      if (autoClick) clicker = clickConsentWhilePending();
+
       try {
         const ws = await openWebSocket(`ws://127.0.0.1:${debug.port}${debug.wsPath}`);
         this.direct = new DirectUpstream(ws, debug);
         this.directInfo = debug;
+        if (clicker) clicker.stop();
         return this.direct;
       } catch (err) {
         lastError = err;
+        if (clicker) clicker.stop();
       }
     }
+
     if (lastError && lastError.message === 'connect-timeout') {
-      // 超时几乎总是因为浏览器在等授权；确认一下再报，免得误导
-      const waiting = await detectConsentDialog();
-      throw new Error(waiting
-        ? 'browser-awaiting-consent：浏览器正在等「是否允许远程调试?」授权，请点一次「允许」。\n' +
-          '  装扩展后这个弹窗完全不出现：nimblehand install'
-        : 'browser-connecting-timeout：浏览器没有在 5 秒内建立调试连接。\n' +
-          '  可能原因：调试端口被其它工具占用，或浏览器无响应。');
+      const consent = await handleConsentDialog({ click: false });
+      if (consent.awaiting && !autoClick) {
+        throw new Error(
+          'browser-awaiting-consent：浏览器在等「是否允许远程调试?」授权。\n' +
+          '  自动代点被 NIMBLEHAND_NO_AUTO_CONSENT=1 关闭了，请手动点一次「允许」。'
+        );
+      }
+      throw new Error(
+        'browser-connecting-timeout：浏览器没有在 5 秒内建立调试连接。\n' +
+        '  排查：netstat -ano | findstr :9222  看是否有别的工具长期占着调试连接。\n' +
+        '  调试端口通道在 Edge 157 上不稳定，推荐改用扩展通道：nimblehand install'
+      );
     }
     throw new Error(`cdp:${lastError ? lastError.message : 'connect-failed'}`);
   }

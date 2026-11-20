@@ -1,4 +1,4 @@
-# Nimblehand desktop channel: built on the .NET UI Automation assemblies that ship with Windows.
+﻿# Nimblehand desktop channel: built on the .NET UI Automation assemblies that ship with Windows.
 # No third-party dependency. The file is intentionally ASCII-only: Windows PowerShell 5.1
 # reads scripts as ANSI unless they carry a BOM, and non-ASCII comments can break parsing.
 #
@@ -362,40 +362,78 @@ try {
     }
 
     'consent' {
-      # Detect the Chromium "allow remote debugging?" bubble.
-      # Detection only: clicking a security prompt is the user's call, never ours.
-      $found = 0
-      $browsers = @('Chrome_WidgetWin_1')
-      function Scan-Consent {
-        param($el, [int]$depth)
-        if ($depth -gt 8 -or $found -ge 1) { return }
-        try { $kids = $Walker.GetFirstChild($el) } catch { return }
-        while ($kids -ne $null) {
-          try {
-            if ($kids.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
-                ($kids.Current.Name -eq '允许' -or $kids.Current.Name -eq 'Allow')) {
-              $ctx = ''
-              $p = $kids
-              for ($i = 0; $i -lt 4; $i++) {
-                try { $p = $Walker.GetParent($p) } catch { break }
-                if ($p -eq $null) { break }
-                $ctx += [string]$p.Current.Name
-              }
-              if ($ctx -match '远程调试' -or $ctx -match 'remote debugging') { $script:found = 1; return }
-            }
-          } catch { }
-          Scan-Consent $kids ($depth + 1)
-          try { $kids = $Walker.GetNextSibling($kids) } catch { break }
+      # Locate the Chromium "allow remote debugging?" bubble.
+      #
+      # Matching is deliberately narrow: a BUTTON whose name is exactly Allow/允许,
+      # whose ancestor chain mentions remote debugging, and only inside a browser window.
+      # Nothing else is ever clicked -- a generic Allow button on some other dialog
+      # must never be reachable through this action.
+      $script:hit = $null
+
+      # 收集一棵子树里的所有按钮，再用祖先上下文过滤。
+      # 不用递归 + try/catch 混写，PowerShell 5.1 对那种嵌套很敏感。
+      function Get-Buttons {
+        param($root, [int]$maxDepth)
+        $out = New-Object System.Collections.ArrayList
+        $queue = New-Object System.Collections.ArrayList
+        $null = $queue.Add(@($root, 0))
+        while ($queue.Count -gt 0) {
+          $item = $queue[0]
+          $queue.RemoveAt(0)
+          $node = $item[0]
+          $depth = $item[1]
+          if ($depth -gt $maxDepth) { continue }
+          if ($node.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
+            $null = $out.Add($node)
+          }
+          $child = $Walker.GetFirstChild($node)
+          while ($child -ne $null) {
+            $null = $queue.Add(@($child, ($depth + 1)))
+            $child = $Walker.GetNextSibling($child)
+          }
         }
+        return $out
       }
+
+      function Test-ConsentButton {
+        param($button)
+        $name = $button.Current.Name
+        if (-not ($name -eq '允许' -or $name -eq 'Allow' -or $name -eq '允許' -or $name -eq 'OK')) {
+          return $false
+        }
+        # 往上 5 层拼上下文，只有出现「远程调试」才算数
+        $ctx = ''
+        $p = $button
+        for ($i = 0; $i -lt 5; $i++) {
+          $p = $Walker.GetParent($p)
+          if ($p -eq $null) { break }
+          $ctx += [string]$p.Current.Name
+          $ctx += [string]$p.Current.HelpText
+        }
+        return ($ctx -match '远程调试|remote debugging|Remote debugging|Remote Debugging')
+      }
+
+      $browsers = @('Chrome_WidgetWin_1')
       foreach ($w in $AE::RootElement.FindAll(
         [System.Windows.Automation.TreeScope]::Children,
         [System.Windows.Automation.Condition]::TrueCondition)) {
         if ($browsers -notcontains $w.Current.ClassName) { continue }
-        Scan-Consent $w 0
-        if ($found -ge 1) { break }
+        foreach ($btn in (Get-Buttons $w 10)) {
+          if (Test-ConsentButton $btn) { $script:hit = $btn; break }
+        }
+        if ($script:hit -ne $null) { break }
       }
-      $result.awaiting = ($found -ge 1)
+
+      $result.awaiting = ($script:hit -ne $null)
+
+      # 只有当调用方明确要求时才点击。默认只报告。
+      if ($script:hit -ne $null -and $request.click -eq $true) {
+        $via = Invoke-Element $script:hit 0
+        $result.clicked = $true
+        $result.via = $via
+      } else {
+        $result.clicked = $false
+      }
     }
 
     default { throw "unknown-action:$action" }

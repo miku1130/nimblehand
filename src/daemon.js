@@ -16,9 +16,7 @@ const fs = require('fs');
 const { createServer } = require('./ws');
 const { paths, readToken, writeJson } = require('./config');
 const { BrowserRouter } = require('./cdp');
-
-const BASE_PORT = Number(process.env.NIMBLEHAND_PORT || 47821);
-const PORT_SCAN = 24;
+const { BASE_PORT, PORT_SCAN } = require('./constants');
 const SWEEP_MS = 30000;
 const IDLE_EXIT_MS = 1000 * 60 * 60 * 12;
 
@@ -146,8 +144,53 @@ function onConnection(conn) {
   });
 }
 
+/**
+ * 自动配对：把令牌发给本机的浏览器扩展。
+ *
+ * 为什么按「来源类型」而不是按固定扩展 ID 校验：
+ *   Chrome 尊重 manifest 里的 key，可以从公钥推导出稳定 ID；
+ *   但 Edge 对「加载解压缩的扩展」忽略 key，ID 由目录路径算出，
+ *   同一份扩展换台机器就是另一个 ID。按固定 ID 校验会直接失配。
+ *
+ * 这样做的安全性仍然成立：
+ *   - 端口只监听回环，外部网络够不到
+ *   - Origin 是浏览器加上的头，普通网页无法把它伪造成 chrome-extension://
+ *   - 恶意扩展虽然能拿到令牌，但它本来就能读 ~/.nimblehand/token——
+ *     本机进程边界没有因为这个接口而变弱
+ */
+function handleHttp(req, res) {
+  let url;
+  try {
+    url = new URL(req.url, 'http://127.0.0.1');
+  } catch (_) {
+    return false;
+  }
+  if (url.pathname !== '/pair') return false;
+
+  const origin = req.headers.origin || '';
+  const fromExtension = origin.startsWith('chrome-extension://') || origin.startsWith('moz-extension://');
+  if (!fromExtension) {
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: false, error: 'origin-not-allowed' }));
+    return true;
+  }
+
+  const port = req.socket.localPort;
+  res.writeHead(200, {
+    'Content-Type': 'application/json',
+    'Access-Control-Allow-Origin': origin,
+    'Cache-Control': 'no-store'
+  });
+  res.end(JSON.stringify({ ok: true, port, token: readToken(), pid: process.pid }));
+  return true;
+}
+
 function start(port, attempt = 0) {
-  const server = createServer({ token: readToken(), onConnection });
+  const server = createServer({
+    token: readToken(),
+    onConnection,
+    onHttpRequest: handleHttp
+  });
 
   server.on('error', (err) => {
     if (err.code === 'EADDRINUSE' && attempt < PORT_SCAN) {

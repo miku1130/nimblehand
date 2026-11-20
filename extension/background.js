@@ -8,7 +8,12 @@
  * 扩展只负责「把 CDP 命令送达这个标签页并回传结果」。
  */
 
-const DEFAULTS = { url: 'ws://127.0.0.1:47821', token: '' };
+const DEFAULTS = { url: '', token: '' };
+
+// 与 src/constants.js 保持一致：守护进程从这个端口开始找空位
+const PORT_BASE = 47821;
+const PORT_SCAN = 24;
+
 const RECONNECT_MIN_MS = 1000;
 const RECONNECT_MAX_MS = 30000;
 
@@ -16,10 +21,53 @@ let socket = null;
 let state = 'idle';
 let retryDelay = RECONNECT_MIN_MS;
 let reconnectTimer = null;
+let discovering = false;
 const attached = new Set();
 
 function setState(next) {
   state = next;
+}
+
+/**
+ * 自动配对：向本地端口段询问守护进程地址与令牌。
+ *
+ * 这样用户装完扩展就什么都不用填。守护进程只对
+ * Origin === chrome-extension://<本扩展 ID> 的请求应答，
+ * 网页与其它扩展都拿不到令牌。
+ */
+async function discoverDaemon() {
+  if (discovering) return null;
+  discovering = true;
+  try {
+    for (let port = PORT_BASE; port < PORT_BASE + PORT_SCAN; port += 1) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/pair`, {
+          cache: 'no-store'
+        });
+        if (!res.ok) continue;
+        const data = await res.json();
+        if (data && data.ok && data.token) {
+          const config = { url: `ws://127.0.0.1:${data.port || port}`, token: data.token };
+          await chrome.storage.local.set(config);
+          return config;
+        }
+      } catch (_) {
+        // 该端口没有守护进程，继续下一个
+      }
+    }
+    return null;
+  } finally {
+    discovering = false;
+  }
+}
+
+async function resolveConfig() {
+  const stored = await chrome.storage.local.get(['url', 'token']);
+  if (stored.token) {
+    return { url: stored.url || `ws://127.0.0.1:${PORT_BASE}`, token: stored.token };
+  }
+  // 没配过令牌就走自动发现；失败则保持 unconfigured 等重试
+  return discoverDaemon();
 }
 
 function browserName() {
@@ -35,12 +83,16 @@ async function getConfig() {
   return { url: stored.url || DEFAULTS.url, token: stored.token || DEFAULTS.token };
 }
 
+/** 清掉已存令牌，让下一次连接重新自动发现 */
+async function forgetToken() {
+  await chrome.storage.local.remove(['token', 'url']);
+}
+
 function scheduleReconnect() {
   if (reconnectTimer) return;
-  reconnectTimer = setTimeout(async () => {
+  reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
-    const { token } = await getConfig();
-    if (token) connect();
+    connect();
   }, retryDelay);
   retryDelay = Math.min(retryDelay * 2, RECONNECT_MAX_MS);
 }
@@ -55,11 +107,14 @@ function closeSocket() {
 }
 
 async function connect() {
-  const { url, token } = await getConfig();
-  if (!token) {
+  const config = await resolveConfig().catch(() => null);
+  if (!config || !config.token) {
     setState('unconfigured');
+    // 守护进程可能还没起来（首次使用、或刚登录），稍后再试
+    scheduleReconnect();
     return;
   }
+  const { url, token } = config;
 
   closeSocket();
   const target = `${url.replace(/\/$/, '')}/?role=ext&token=${encodeURIComponent(token)}`;
@@ -232,13 +287,23 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     connect().then(() => sendResponse({ ok: true }));
     return true;
   }
+  if (msg.op === 'reconnect') {
+    // 手动「重新配对」：丢掉旧令牌，重新向守护进程索取
+    (async () => {
+      await forgetToken();
+      retryDelay = RECONNECT_MIN_MS;
+      await connect();
+      sendResponse({ ok: true, state });
+    })();
+    return true;
+  }
   if (msg.op === 'disconnect') {
-    getConfig().then(async (cfg) => {
-      await chrome.storage.local.set({ url: cfg.url, token: cfg.token, wantConnect: false });
+    (async () => {
+      await forgetToken();
       closeSocket();
       setState('disconnected');
       sendResponse({ ok: true });
-    });
+    })();
     return true;
   }
   return false;

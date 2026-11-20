@@ -30,16 +30,69 @@ Nimblehand 把真正可用的两条通道收进同一个接口：
 
 代理得到的是短小、确定的命令；用户保住了自己的登录态；没有任何东西是模拟的。
 
-## 安装
+## 完整安装流程
+
+一共三步。只有第二步需要手动，而且是一次性的浏览器动作，任何程序都不被允许代劳。
+
+### 1. 安装 CLI 与技能
 
 需要 Node 22 或更高版本。桌面命令需要 Windows 10/11。
 
-```bash
+```powershell
 npm install -g nimblehand
 nimblehand install
 ```
 
-`nimblehand install` 会把代理技能安装到 `~/.claude/skills/nimblehand/`，并打印扩展的安装步骤。
+这会把 `nimblehand` 放进 `PATH`，并把代理技能装到 `~/.claude/skills/nimblehand/`。调试端口通道到此就能用了。
+
+### 2. 加载扩展——唯一的手动步骤
+
+浏览器出于安全设计，禁止程序替用户安装扩展。这一步只需做一次：
+
+1. 打开 `edge://extensions`（Chrome 用 `chrome://extensions`）。
+2. 打开**开发人员模式**。
+3. 点**加载解压缩的扩展**。
+4. 选择这个目录：
+
+   ```
+   C:\Users\MIKUfan\Desktop\danzi\nimblehand\extension
+   ```
+
+   （或 `<你的 npm 全局前缀>/node_modules/nimblehand/extension`）
+5. 到此为止，**不用填任何东西**。弹窗显示 `waiting for daemon` 是正常的。
+
+### 3. 启动守护进程
+
+```powershell
+nimblehand browser tabs
+```
+
+这一条命令会启动守护进程，扩展在一秒内自己找到它——不用抄令牌，也不用填地址。跑 `nimblehand doctor`，扩展那一行应该显示 `connected`。
+
+**配对是自动的。** 扩展发现本地没有令牌时，会向 `http://127.0.0.1:47821/pair` 索取。守护进程只在请求携带浏览器扩展来源（`chrome-extension://`）时才应答——`Origin` 是浏览器加上的头，网页无法伪造。配对完成后令牌存入 `chrome.storage.local`，之后一直复用。
+
+> 为什么不锁定单个扩展 ID？Chrome 尊重 `manifest.json` 里的 `key`，可以从公钥推出稳定 ID；但 Edge 对「加载解压缩的扩展」忽略 `key`，ID 由目录路径算出，锁定 ID 在 Edge 上必然失配。两种做法下的本机进程边界其实一样——任何能读 `~/.nimblehand/token` 的程序本来就赢了，恶意扩展的能力也远大于这个接口。
+
+### 令牌到底是什么
+
+你可能永远看不到它，但值得知道守护进程靠什么保护：
+
+- **生成**：首次使用时来自操作系统 CSPRNG，`crypto.randomBytes(24).toString('hex')`——48 个十六进制字符，192 位熵。
+- **存放**：`~/.nimblehand/token`，权限 0600，从不离开本机。
+- **校验**：每次 WebSocket 升级都检查，不匹配返回 `401` 并断开。
+- **读取**：需要时用 `nimblehand pair` 打印，例如要接入自建客户端。
+
+**轮换令牌**——删掉文件即作废所有现有配对：
+
+```powershell
+nimblehand stop
+Remove-Item ~\.nimblehand\token
+nimblehand browser tabs   # 生成新令牌并启动守护进程
+```
+
+然后在扩展弹窗点 **Reconnect**，它会自己重新配对。
+
+请把它当密码对待：拿到这个令牌并且能访问你本机的人，就能驱动你所有已登录的标签页。
 
 ## 两条浏览器通道
 
@@ -47,11 +100,7 @@ CLI 从不直接连浏览器，连接由本机回环上的常驻守护进程持�
 
 ### 通道 A——扩展（推荐）
 
-一个极薄的 Manifest V3 扩展，把 `chrome.debugger` 包成 WebSocket 隧道。它不需要调试端口，因此 Chromium 从不弹远程调试授权，重启后也自动恢复。
-
-1. 打开 `edge://extensions`（Chrome 用 `chrome://extensions`），启用**开发人员模式**。
-2. **加载解压缩的扩展** → 选择本包的 `extension/` 目录。
-3. 点扩展图标，粘贴 `nimblehand pair` 输出的令牌，点**连接**。
+一个极薄的 Manifest V3 扩展，把 `chrome.debugger` 包成 WebSocket 隧道。它不需要调试端口，因此 Chromium 从不弹远程调试授权，重启后也自动恢复。安装见上面的[完整安装流程](#完整安装流程)——加载一次，之后它自己配对。
 
 扩展只连 `ws://127.0.0.1`，令牌不对在握手阶段直接拒绝。卸载扩展即彻底收回能力。
 
@@ -59,9 +108,13 @@ CLI 从不直接连浏览器，连接由本机回环上的常驻守护进程持�
 
 浏览器已经带 `--remote-debugging-port=9222` 在跑？Nimblehand 会通过 `DevToolsActivePort` 自动发现，无需配置。
 
-> Chromium 136+ 要求调试端口绑定非默认用户目录，Edge 157 则对**每条新 CDP 连接**询问授权。短命 CLI 因此会每条命令弹一次；守护进程长期持有一条连接，所以只在它启动时问一次，之后无论跑多少条命令都不再问。`nimblehand daemon install` 把它注册为开机自启，正是为了让这一次发生在你决定的时候，而不是任务跑到一半。
+> Chromium 136+ 要求调试端口绑定非默认用户目录，Edge 157 则对**每条新 CDP 连接**弹出「是否允许远程调试?」气泡并挂起握手。
 >
-> **装扩展可以彻底免除弹窗。** `chrome.debugger` 受扩展权限体系管辖，不经过远程调试闸门，通道 A 从头到尾不问。
+> **Nimblehand 会自动替你点掉它**：连接挂起期间，有一个并发的监视器专门盯这个气泡并调用其中的「允许」按钮。匹配范围被压到极小——只在浏览器窗口里、名字恰为「允许/Allow/OK」、且祖先上下文出现「远程调试」字样的按钮，其它任何对话框都够不到这段代码。每次代点都会打印在命令输出里，你随时看得见。
+>
+> 这等价于你为自己装的工具亲手点一次「允许」。想自己点就设 `NIMBLEHAND_NO_AUTO_CONSENT=1`，那时只报告不改动。
+>
+> **装扩展则完全不产生这个弹窗**，因为 `chrome.debugger` 不受远程调试闸门管辖。嫌它烦就装扩展，从此彻底消失。
 
 两条通道同时存在时可以强制指定：
 
@@ -131,9 +184,11 @@ nimblehand desktop set @w4 "内容"
 
 ```bash
 nimblehand doctor     # 逐通道健康检查
-nimblehand pair       # 打印配对令牌
-nimblehand install    # 安装技能并打印扩展步骤
-nimblehand stop       # 停止守护进程
+nimblehand pair               # 打印令牌（仅接入自建客户端时需要）
+nimblehand install            # 安装代理技能
+nimblehand daemon install     # 注册开机自启
+nimblehand daemon uninstall   # 移除开机自启
+nimblehand stop               # 停止守护进程
 ```
 
 ## 引用
@@ -188,7 +243,9 @@ Windows 11、Edge 157、14 个标签页：
 
 ## 常见问题
 
-**报 `browser-awaiting-consent`**——浏览器在等远程调试授权。点一次「允许」，或改用扩展通道彻底免除弹窗。
+**报 `browser-awaiting-consent`**——只有在你设了 `NIMBLEHAND_NO_AUTO_CONSENT=1` 时才会出现。点一次「允许」，或改用扩展通道彻底免除弹窗。
+
+**报 `browser-connecting-timeout`**——握手超过重试预算仍未建立。用 `netstat -ano | findstr :9222` 看是否别的工具长期占着调试连接；一个浏览器同时只服务一个自动化客户端。扩展通道不抢这条连接。
 
 **报 `no-debug-port`**——既没有可用调试端口，扩展也没连上。运行 `nimblehand install`。
 

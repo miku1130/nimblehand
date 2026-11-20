@@ -173,9 +173,12 @@ class WsConnection {
 /**
  * 启动仅监听回环地址的 WebSocket 服务。
  * 连接串：ws://127.0.0.1:PORT/?role=ext|cli&token=...
+ *
+ * onHttpRequest 用于在升级前处理普通 HTTP 请求（目前只有扩展的自动配对）。
  */
-function createServer({ token, onConnection, onListen }) {
+function createServer({ token, onConnection, onListen, onHttpRequest }) {
   const server = http.createServer((req, res) => {
+    if (onHttpRequest && onHttpRequest(req, res)) return;
     res.writeHead(404, { 'Content-Type': 'text/plain' });
     res.end('nimblehand daemon\n');
   });
@@ -203,7 +206,7 @@ function createServer({ token, onConnection, onListen }) {
 
     // 回环 + 令牌已足够；仍校验 Origin，避免任意网页借浏览器发起连接
     const origin = req.headers.origin;
-    if (origin && !origin.startsWith('chrome-extension://') && !origin.startsWith('moz-extension://')) {
+    if (origin && !origin.startsWith('chrome-extension://') && !origin.startsWith('moz-extension://') && !origin.startsWith('http://127.0.0.1')) {
       socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;

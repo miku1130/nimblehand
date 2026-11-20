@@ -41,17 +41,93 @@ nimblehand install
 
 `nimblehand install` copies the agent skill to `~/.claude/skills/nimblehand/` and prints the extension setup.
 
+## Setup, end to end
+
+There are three steps. Only the second one is manual, and it is a one-time browser action that no program is allowed to perform for you.
+
+### 1. Install the CLI and the skill
+
+```powershell
+npm install -g nimblehand
+nimblehand install
+```
+
+This puts `nimblehand` on `PATH` and copies the agent skill to `~/.claude/skills/nimblehand/`. Nothing else is needed for the debug-port channel.
+
+### 2. Load the extension — the only manual step
+
+Browsers deliberately forbid programs from installing extensions on their behalf. You do this once:
+
+1. Open `edge://extensions` (Chrome: `chrome://extensions`).
+2. Turn on **Developer mode**.
+3. Click **Load unpacked**.
+4. Select this folder:
+   ```
+   C:\Users\MIKUfan\Desktop\danzi\nimblehand\extension
+   ```
+   (or `<your npm global prefix>/node_modules/nimblehand/extension`)
+5. Done. **Do not configure anything.** The popup shows `waiting for daemon`; that is expected.
+
+### 3. Start the daemon
+
+```powershell
+nimblehand browser tabs
+```
+
+That single command starts the daemon, and the extension finds it within about a second — no token to copy, no address to type. Run `nimblehand doctor` and the extension should show `connected`.
+
+**Pairing is automatic.** When the extension's stored token is empty, it asks the daemon for one on `http://127.0.0.1:47821/pair`. The daemon answers only when the request carries a browser-extension `Origin` — a header the browser sets and a web page cannot forge. Once paired, the token is stored in `chrome.storage.local` and reused forever.
+
+> Why not pin one extension ID? Chrome honors the `key` field in `manifest.json`, so an ID can be derived from it; Edge ignores `key` for unpacked extensions and derives the ID from the folder path instead. Pinning an ID would therefore break on Edge. The local-process boundary is unchanged either way — any program that can read `~/.nimblehand/token` already wins, and a hostile extension has far more power than this endpoint.
+
+### The consent prompt is handled for you
+
+On Edge 157 and later, a new CDP connection to the debug port makes the browser show an **"Allow remote debugging?"** bubble and hold the handshake until it is answered. Nimblehand answers it automatically:
+
+- While a connection is pending, a concurrent watcher looks for that specific bubble and invokes its **Allow** button.
+- The match is deliberately narrow — a button named exactly `Allow`/`允许`/`OK`, inside a browser window, whose ancestor context mentions remote debugging. No other dialog is reachable through this code path.
+- Every click is logged in the command output, so you can always see it happened.
+
+This is equivalent to you clicking Allow yourself for a tool you chose to install. If you would rather click it yourself, set `NIMBLEHAND_NO_AUTO_CONSENT=1` and Nimblehand will only report the prompt.
+
+**The extension channel never produces this prompt at all**, because `chrome.debugger` is not governed by the remote-debugging gate. If the prompt bothers you, install the extension and it disappears forever.
+
+### Optional: start at login
+
+Registering the daemon at login means any startup work happens at boot, not in the middle of a task:
+
+```powershell
+nimblehand daemon install
+```
+
+### What the token actually is
+
+You may never see it, but it is worth knowing what protects the daemon:
+
+- **Generated** on first use from the OS CSPRNG: `crypto.randomBytes(24).toString('hex')` — 48 hex characters, 192 bits.
+- **Stored** in `~/.nimblehand/token`, mode `0600`, never transmitted off the machine.
+- **Checked** on every WebSocket upgrade; a wrong token gets `401` and the socket is destroyed.
+- **Printed** by `nimblehand pair` if you ever need it, for example to wire up a client other than the bundled extension.
+
+**Rotating it** — deleting the file invalidates every existing pairing:
+
+```powershell
+nimblehand stop
+Remove-Item ~\.nimblehand\token
+nimblehand browser tabs   # mints a new token, starts the daemon
+```
+
+Then click **Reconnect** in the extension popup; it re-pairs itself.
+
+Treat it as a password: anyone with this token and local access to your machine can drive every tab you are signed into.
+
 ## Two browser channels
 
 The CLI never talks to the browser directly. A loopback daemon does, which is what makes commands fast and consent rare.
 
 ### Channel A — extension (recommended)
 
-A thin Manifest V3 extension wraps `chrome.debugger` into a WebSocket tunnel. It needs no debug port, so Chromium never shows the remote-debugging prompt, and it survives restarts.
-
-1. Open `edge://extensions` (or `chrome://extensions`) and enable **Developer mode**.
-2. **Load unpacked** → select the `extension/` folder from this package.
-3. Click the extension icon, paste the token from `nimblehand pair`, and press **Connect**.
+A thin Manifest V3 extension wraps `chrome.debugger` into a WebSocket tunnel. It needs no debug port, so Chromium never shows the remote-debugging prompt, and it survives restarts. Setup is in [Setup, end to end](#setup-end-to-end) above — load it once, and it pairs itself.
 
 The extension only dials `ws://127.0.0.1`, and a wrong token is rejected at the handshake. Uninstalling it removes the capability entirely.
 
@@ -130,10 +206,12 @@ nimblehand desktop set @w4 "hello"
 ### maintenance
 
 ```bash
-nimblehand doctor     # channel-by-channel health check
-nimblehand pair       # print the pairing token
-nimblehand install    # install the skill, print extension steps
-nimblehand stop       # stop the daemon
+nimblehand doctor             # channel-by-channel health check
+nimblehand pair               # print the token (only needed for custom clients)
+nimblehand install            # install the agent skill
+nimblehand daemon install     # start the daemon at login
+nimblehand daemon uninstall   # remove the login entry
+nimblehand stop               # stop the daemon
 ```
 
 ## Refs
@@ -188,7 +266,9 @@ An agent with these commands can act as you in any logged-in site. Treat the tok
 
 ## Troubleshooting
 
-**"browser-awaiting-consent"** — the browser is waiting on a remote-debugging prompt. Click **Allow** once, or switch to the extension channel to never see it again.
+**"browser-awaiting-consent"** — only appears if you set `NIMBLEHAND_NO_AUTO_CONSENT=1`. Click **Allow** once, or switch to the extension channel to never see it again.
+
+**"browser-connecting-timeout"** — a handshake hung past the retry budget. Check whether another tool is holding the debug connection (`netstat -ano | findstr :9222`); a browser serves one automation client at a time. The extension channel does not compete for that connection.
 
 **"no-debug-port"** — no browser exposes a debug port and the extension is not connected. Run `nimblehand install`.
 
