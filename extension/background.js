@@ -14,8 +14,11 @@ const DEFAULTS = { url: '', token: '' };
 const PORT_BASE = 47821;
 const PORT_SCAN = 24;
 
-const RECONNECT_MIN_MS = 1000;
-const RECONNECT_MAX_MS = 30000;
+const RECONNECT_MIN_MS = 500;
+// 服务工作线程还活着时，退避上限压到 2 秒：守护进程可能刚被懒启动拉起来，
+// 这一轮重试越快，用户第一条命令的等待就越短。
+// （工作线程被回收后由 alarm 唤醒，那个下限是 30 秒，浏览器定的，改不了。）
+const RECONNECT_MAX_MS = 2000;
 
 // 代理专用的标签组：一眼就能看出哪些页面正被 AI 占用
 const GROUP_TITLE = 'nimblehand';

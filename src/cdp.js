@@ -16,6 +16,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { rpc } = require('./client');
+const { extensionEverSeen } = require('./config');
 
 const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
 
@@ -232,12 +233,23 @@ class BrowserRouter {
     this.prefer = null;
   }
 
+  /**
+   * --via 是「这一条命令」的偏好，不是持久设置。
+   * 每条命令的 hello 都会重设一次，所以不传时必须清空；
+   * 否则一条 `--via cdp` 会把守护进程粘在调试端口上，之后每条默认命令都弹窗。
+   */
   setPreference(via) {
     if (via === 'ext' || via === 'cdp') this.prefer = via;
+    else this.prefer = null;
   }
 
   hasExtension(conn) {
     return Boolean(conn && !conn.closed);
+  }
+
+  /** 调试端口上是否已有一条活连接（复用它是免费的，不会再次弹窗） */
+  hasLiveDirect() {
+    return Boolean(this.direct && !this.direct.dead);
   }
 
   async getDirect() {
@@ -314,15 +326,51 @@ class BrowserRouter {
     }
   }
 
+  /**
+   * 报告「当前请求的那条通道」是否可用。
+   *
+   * 默认通道的顺序是「扩展优先」而不是「谁先能用谁」：
+   * 调试端口通道在 Edge 157 上每连一次都会弹「是否允许远程调试?」，
+   * 所以只要这台机器装过扩展，就该等它重连，绝不能因为发现了调试端口
+   * 就悄悄连过去——那正是用户明明装了扩展却仍看到弹窗的原因。
+   *
+   * 强制 --via ext / --via cdp 时按指定通道报告，不漏报也不虚报。
+   */
   describe(extConn) {
     const ext = this.hasExtension(extConn);
     const live = Boolean(this.direct && !this.direct.dead);
-    const available = ext || live || Boolean(findDebugPort());
+    const hasPort = Boolean(findDebugPort());
+    const cdpOk = live || hasPort;
+    const info = ext ? (extConn.meta.info || {}) : (this.directInfo ? { browser: this.directInfo.browser } : {});
+
+    if (this.prefer === 'ext') {
+      return { connected: ext, mode: ext ? 'extension' : null, extension: ext, preferred: 'ext', info };
+    }
+    if (this.prefer === 'cdp') {
+      return {
+        connected: cdpOk,
+        mode: live ? 'cdp' : hasPort ? 'cdp-idle' : null,
+        extension: ext,
+        preferred: 'cdp',
+        info
+      };
+    }
+
+    if (ext) {
+      return { connected: true, mode: 'extension', extension: true, info };
+    }
+
+    // 装过扩展但还没连上、手上又没有活连接：报“待重连”，让 CLI 等一会儿，
+    // 而不是新建一条调试端口连接触发授权弹窗
+    if (!live && extensionEverSeen()) {
+      return { connected: false, mode: 'extension-pending', extension: false, waiting: true, info };
+    }
+
     return {
-      connected: available,
-      mode: ext ? 'extension' : live ? 'cdp' : available ? 'cdp-idle' : null,
-      extension: ext,
-      info: ext ? (extConn.meta.info || {}) : (this.directInfo ? { browser: this.directInfo.browser } : {})
+      connected: cdpOk,
+      mode: live ? 'cdp' : hasPort ? 'cdp-idle' : null,
+      extension: false,
+      info
     };
   }
 }
@@ -392,6 +440,37 @@ class DaemonChannel {
   }
 }
 
+const EXT_ATTACH_TIMEOUT_MS = 8000;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * 扩展在两种情况下会短暂不在线，都值得等一会儿，而不是立刻报错：
+ *   - 守护进程刚被这条命令拉起来，扩展还在发现它（退避上限 2 秒）
+ *   - 守护进程一直在跑，但扩展的服务工作线程被回收后又醒了过来
+ *
+ * 判断依据只有一个：daemon 报了 `extension-pending`，也就是「这台机器装过
+ * 扩展、此刻没连上」。没有这个标记就是根本没装，直接给安装指引。
+ */
+async function waitForExtension(ws, via) {
+  if (via === 'cdp') return null;
+
+  process.stderr.write('等待浏览器扩展重连…\n');
+  const deadline = Date.now() + EXT_ATTACH_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    await sleep(300);
+    try {
+      const next = await rpc(ws, { op: 'hello', via });
+      if (next.browser && next.browser.connected) return next;
+    } catch (_) {
+      break;
+    }
+  }
+  return null;
+}
+
 async function openChannel({ via } = {}) {
   const { connect } = require('./client');
   let ws;
@@ -401,7 +480,14 @@ async function openChannel({ via } = {}) {
     throw new Error(`守护进程不可用：${err.message}`);
   }
 
-  const hello = await rpc(ws, { op: 'hello', via });
+  let hello = await rpc(ws, { op: 'hello', via });
+
+  // 只有守护进程明确说「装过扩展、正在等重连」才等；其它情况立即报错
+  if (!hello.browser || hello.browser.mode === 'extension-pending') {
+    const waited = await waitForExtension(ws, via);
+    if (waited) hello = waited;
+  }
+
   if (!hello.ok || !hello.browser || !hello.browser.connected) {
     try { ws.close(); } catch (_) { /* 忽略 */ }
     throw new Error([

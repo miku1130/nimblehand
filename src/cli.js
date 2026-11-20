@@ -74,7 +74,7 @@ SETUP
   nimblehand doctor              check every channel
   nimblehand pair                print the token the extension needs
   nimblehand install             install the agent skill + extension steps
-  nimblehand daemon install      start the daemon at login (prompt once, never mid-task)
+  nimblehand daemon install      optional: start the daemon at login (otherwise it starts on demand)
   nimblehand daemon uninstall    remove the login entry
   nimblehand stop                stop the background daemon
 

@@ -67,7 +67,9 @@ async function run() {
     debug ? `${debug.label} :${debug.port}` : '未发现 DevToolsActivePort（只有扩展通道也能工作）');
 
   const daemon = await checkDaemon();
-  line(daemon.ok, '守护进程', daemon.ok ? `pid ${daemon.pid}` : daemon.error);
+  const spawned = require('./client').wasSpawned();
+  line(daemon.ok, '守护进程',
+    daemon.ok ? `pid ${daemon.pid}${spawned ? ' · 本次按需启动' : ''}` : daemon.error);
 
   if (daemon.ok) {
     const ext = daemon.ext || {};
@@ -87,10 +89,11 @@ async function run() {
   const skill = checkSkill();
   line(Boolean(skill), '技能', skill || '未安装，运行 nimblehand install');
 
+  // 自启是可选项，不是缺失项：守护进程本来就会在第一条命令时自动启动
   const autostart = require('./autostart').status();
   if (autostart.supported) {
-    line(autostart.installed, '开机自启',
-      autostart.installed ? '已注册' : '未注册，运行 nimblehand daemon install');
+    line(null, '开机自启',
+      autostart.installed ? '已注册' : '未注册 · 可选，守护进程按需自动启动');
   }
 
   const consent = await (async () => {

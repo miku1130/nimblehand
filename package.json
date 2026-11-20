@@ -1,6 +1,6 @@
 {
   "name": "nimblehand",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "One skill, three channels: let AI agents drive the real browser and the Windows desktop without a virtual browser, a debug port, or a restart.",
   "bin": {
     "nimblehand": "bin/nimblehand.js"

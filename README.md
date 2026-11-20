@@ -199,13 +199,11 @@ This is equivalent to you clicking Allow yourself for a tool you chose to instal
 
 **The extension channel never produces this prompt at all**, because `chrome.debugger` is not governed by the remote-debugging gate. If the prompt bothers you, install the extension and it disappears forever.
 
-#### Optional: start at login
+#### Nothing else to start
 
-Registering the daemon at login means any startup work happens at boot, not in the middle of a task:
+There is no service to install and no daemon to run. **The first `nimblehand` command starts it**, and it stays up until the browser is closed or you run `nimblehand stop`. If it was stopped, the next command starts it again and waits for the extension to reconnect — measured at 1.6–1.7 s, against 0.13 s once warm.
 
-```powershell
-nimblehand daemon install
-```
+`nimblehand daemon install` is optional: it registers the daemon at login so the very first command of the day is warm. Nothing about how the tool works depends on it.
 
 ---
 
@@ -295,7 +293,7 @@ Both channels accept `--via ext` and `--via cdp` to force one when both are live
 | `doctor` | Channel-by-channel health check |
 | `pair` | Print the token (only needed for custom clients) |
 | `install` | Install the agent skill |
-| `daemon install` | Start the daemon at login |
+| `daemon install` | Optional: start the daemon at login |
 | `daemon uninstall` | Remove the login entry |
 | `stop` | Stop the daemon |
 
@@ -352,6 +350,8 @@ sequenceDiagram
 
 - The **daemon** is the only long-lived process and the only holder of a browser connection. Every CLI call is one loopback round trip.
 - The **extension** is a dumb tunnel: it forwards CDP methods and returns results. All logic lives in the CLI, so both channels behave identically.
+
+**Lifecycle.** The daemon starts on demand — the first command spawns it, and it stays up while the extension is attached, because exiting would force the extension to rediscover it. When the browser closes, the extension disconnects and the daemon exits after 12 hours of idleness. If a command does have to start it again, the CLI waits a moment for the extension to reconnect instead of failing, and says so on stderr. Nothing needs to run at boot.
 - The **desktop channel** runs a small PowerShell script against the .NET UI Automation assemblies that ship with Windows — no Python, no pip, no native module.
 
 ### The two browser channels
@@ -359,6 +359,8 @@ sequenceDiagram
 **Channel A — extension (recommended).** A thin Manifest V3 extension wraps `chrome.debugger` into a WebSocket tunnel. It needs no debug port, so Chromium never shows the remote-debugging prompt, and it survives restarts. Load it once; it pairs itself.
 
 It also owns tab grouping (`chrome.tabs.group`), which is why the `nimblehand` tab group needs this channel. With the debug port alone the agent still works — the tabs just are not labelled.
+
+**Once the extension has connected at least once, Nimblehand will never open a debug-port connection on its own.** It waits for the extension to come back instead, because a new debug-port connection is exactly what makes Edge ask for consent. The debug port is used only if you have never connected the extension, or if you explicitly pass `--via cdp`.
 
 **Channel B — debug port (fallback).** Already have a browser running with `--remote-debugging-port=9222`? Nimblehand finds it through `DevToolsActivePort` and uses it automatically. No configuration.
 
@@ -419,6 +421,8 @@ An agent with these commands can act as you in any logged-in site. Treat the tok
 ---
 
 ## Troubleshooting
+
+**The "Allow remote debugging?" popup still appears even though the extension is installed.** It should not. Since 1.1.1 the default channel is extension-only once the extension has connected once, so check which channel actually ran: `nimblehand doctor` reports the mode, and `browser tabs` marks grouped tabs with `⟨nimblehand⟩` when the extension served the command. If the popup comes back, you either passed `--via cdp` or something else on the machine is opening a debug connection. If you have *never* connected the extension, the popup is expected — that is the debug-port path doing its job.
 
 **"browser-awaiting-consent"** — only appears if you set `NIMBLEHAND_NO_AUTO_CONSENT=1`. Click **Allow** once, or switch to the extension channel to never see it again.
 

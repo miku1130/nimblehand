@@ -12,7 +12,9 @@ const paths = {
   token: path.join(HOME, 'token'),
   state: path.join(HOME, 'state.json'),
   daemon: path.join(HOME, 'daemon.json'),
-  log: path.join(HOME, 'daemon.log')
+  log: path.join(HOME, 'daemon.log'),
+  // 扩展成功连上过就留下这个标记，用来区分「扩展稍后会重连」和「根本没装扩展」
+  extMarker: path.join(HOME, 'extension.seen')
 };
 
 function ensureHome() {
@@ -46,6 +48,20 @@ function writeJson(file, value) {
   fs.renameSync(tmp, file);
 }
 
+/**
+ * 这台机器上是不是装过扩展（守护进程曾在某次连上时写下标记）。
+ *
+ * 用途只有一个：区分「扩展稍后会重连」和「用户根本没装扩展」。
+ * 前者应当等它，绝不要偷偷退回调试端口——那条路会弹「是否允许远程调试?」。
+ */
+function extensionEverSeen() {
+  try {
+    return fs.existsSync(paths.extMarker);
+  } catch (_) {
+    return false;
+  }
+}
+
 function readState() {
   return readJson(paths.state, {});
 }
@@ -69,5 +85,6 @@ module.exports = {
   writeJson,
   readState,
   writeState,
-  nextGeneration
+  nextGeneration,
+  extensionEverSeen
 };

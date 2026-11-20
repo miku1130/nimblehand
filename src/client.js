@@ -82,8 +82,13 @@ async function waitForDaemon() {
   throw new Error('daemon-boot-timeout');
 }
 
+// 本次进程是否亲手拉起过守护进程：拉起来的那一刻扩展还没连上，
+// 上层要靠它决定「等扩展重连」还是「直接报错」
+let spawnedLast = false;
+
 /** 懒启动：有存活的守护进程就复用，否则拉一个起来 */
 async function connect() {
+  spawnedLast = false;
   const info = readJson(paths.daemon, null);
   const expected = require('../package.json').version;
 
@@ -100,7 +105,12 @@ async function connect() {
     }
   }
   spawnDaemon();
+  spawnedLast = true;
   return waitForDaemon();
+}
+
+function wasSpawned() {
+  return spawnedLast;
 }
 
 /**
@@ -143,4 +153,4 @@ async function withDaemon(fn) {
   }
 }
 
-module.exports = { connect, rpc, withDaemon, isAlive, openSocket, waitForDaemon };
+module.exports = { connect, rpc, withDaemon, isAlive, openSocket, waitForDaemon, wasSpawned };

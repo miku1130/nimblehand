@@ -14,7 +14,7 @@
 
 const fs = require('fs');
 const { createServer } = require('./ws');
-const { paths, readToken, writeJson } = require('./config');
+const { paths, readToken, writeJson, extensionEverSeen } = require('./config');
 const { BrowserRouter } = require('./cdp');
 const { BASE_PORT, PORT_SCAN } = require('./constants');
 const SWEEP_MS = 30000;
@@ -61,7 +61,8 @@ function forwardToExtension(conn, msg) {
 
 async function handleCli(conn, msg) {
   if (msg.op === 'hello') {
-    if (msg.via) router.setPreference(msg.via);
+    // 无条件设置：不带 --via 时必须清掉上一条命令留下的偏好
+    router.setPreference(msg.via);
     conn.send(JSON.stringify({
       id: msg.id,
       ok: true,
@@ -89,13 +90,21 @@ async function handleCli(conn, msg) {
     return;
   }
 
-  const useExt = router.prefer !== 'cdp' && extConn && !extConn.closed;
+  const extLive = Boolean(extConn && !extConn.closed);
+  const useExt = router.prefer !== 'cdp' && extLive;
   if (useExt) {
     forwardToExtension(conn, msg);
     return;
   }
 
-  if (router.prefer === 'ext' && !(extConn && !extConn.closed)) {
+  // 装过扩展就不许偷偷「新建」调试端口连接：那条路每连一次都会弹
+  // 「是否允许远程调试?」。已有活连接则照用，复用不会再弹。
+  if (!extLive && router.prefer !== 'cdp' && !router.hasLiveDirect() && extensionEverSeen()) {
+    conn.send(JSON.stringify({ id: msg.id, ok: false, error: 'extension-not-connected' }));
+    return;
+  }
+
+  if (router.prefer === 'ext' && !extLive) {
     conn.send(JSON.stringify({ id: msg.id, ok: false, error: 'extension-not-connected' }));
     return;
   }
@@ -135,6 +144,9 @@ function onConnection(conn) {
         extConn = conn;
         conn.meta.info = msg.info || {};
         router.prefer = null;
+        // 留下「这台机器装过扩展」的痕迹：守护进程重启后，CLI 靠它决定
+        // 是该等扩展重连，还是直接告诉用户去装扩展
+        try { fs.writeFileSync(paths.extMarker, new Date().toISOString() + '\n'); } catch (_) { /* 只影响等待策略 */ }
         log('extension connected', JSON.stringify(msg.info || {}));
         conn.send(JSON.stringify({ op: 'hello-ack', ok: true }));
       }
@@ -231,7 +243,10 @@ function start(port, attempt = 0) {
       }
     } catch (_) { /* 心跳失败由 close 事件兜底 */ }
 
-    if (Date.now() - lastActivity > IDLE_EXIT_MS) cleanupAndExit(0);
+    // 扩展连着就不空转退出：一旦退出，扩展要重新发现守护进程，
+    // 下一条命令就得等它重连。只有浏览器关了（扩展断开）才按空闲计时。
+    const extensionLive = Boolean(extConn && !extConn.closed);
+    if (!extensionLive && Date.now() - lastActivity > IDLE_EXIT_MS) cleanupAndExit(0);
   }, SWEEP_MS);
   sweep.unref();
 
