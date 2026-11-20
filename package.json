@@ -1,0 +1,45 @@
+{
+  "name": "nimblehand",
+  "version": "1.0.0",
+  "description": "One skill, three channels: let AI agents drive the real browser and the Windows desktop without a virtual browser, a debug port, or a restart.",
+  "bin": {
+    "nimblehand": "bin/nimblehand.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "desktop",
+    "extension",
+    "skill",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node test/run.js",
+    "icons": "node tools/make-icons.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "keywords": [
+    "ai-agent",
+    "browser-automation",
+    "cdp",
+    "chrome-devtools-protocol",
+    "ui-automation",
+    "windows",
+    "mcp",
+    "claude-code",
+    "computer-use"
+  ],
+  "os": [
+    "win32"
+  ],
+  "author": "haozhe li",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/miku1130/nimblehand.git"
+  }
+}

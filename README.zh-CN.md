@@ -1,0 +1,214 @@
+# Nimblehand
+
+[English](README.md)
+
+一个技能，两个世界：让 AI 代理通过一条 shell 命令，同时驱动**你已经登录的浏览器**和**任意 Windows 应用**。
+
+不用虚拟浏览器，不丢 Cookie，也不必带调试参数重启 Edge。
+
+```bash
+nimblehand browser snap
+nimblehand browser click @e12
+nimblehand desktop click @w7
+```
+
+## 为什么需要它
+
+现有方案都在让人做同一种取舍：
+
+| 方案 | 代价 |
+|---|---|
+| 无头浏览器 / Playwright 自建实例 | 登录态丢失，每个任务都从登录页开始 |
+| 用 CDP 挂真实浏览器 | 需要 `--remote-debugging-port`，且 Edge 157 对**每条新连接**都要授权——自动化进程每重启一次就再问一次 |
+| 截图 + 坐标 | token 消耗大，滚动后失效，看不见结构 |
+| 只用 Windows 无障碍 | 看不进网页内部——浏览器在 UIA 里只是一块不透明的网页区域 |
+
+Nimblehand 把真正可用的两条通道收进同一个接口：
+
+- **浏览器**——真实标签页、真实会话，用可访问元素引用定位。
+- **桌面**——真实窗口，通过 Windows 无障碍树定位。
+
+代理得到的是短小、确定的命令；用户保住了自己的登录态；没有任何东西是模拟的。
+
+## 安装
+
+需要 Node 22 或更高版本。桌面命令需要 Windows 10/11。
+
+```bash
+npm install -g nimblehand
+nimblehand install
+```
+
+`nimblehand install` 会把代理技能安装到 `~/.claude/skills/nimblehand/`，并打印扩展的安装步骤。
+
+## 两条浏览器通道
+
+CLI 从不直接连浏览器，连接由本机回环上的常驻守护进程持有——这正是命令够快、授权够少的原因。
+
+### 通道 A——扩展（推荐）
+
+一个极薄的 Manifest V3 扩展，把 `chrome.debugger` 包成 WebSocket 隧道。它不需要调试端口，因此 Chromium 从不弹远程调试授权，重启后也自动恢复。
+
+1. 打开 `edge://extensions`（Chrome 用 `chrome://extensions`），启用**开发人员模式**。
+2. **加载解压缩的扩展** → 选择本包的 `extension/` 目录。
+3. 点扩展图标，粘贴 `nimblehand pair` 输出的令牌，点**连接**。
+
+扩展只连 `ws://127.0.0.1`，令牌不对在握手阶段直接拒绝。卸载扩展即彻底收回能力。
+
+### 通道 B——调试端口（兜底）
+
+浏览器已经带 `--remote-debugging-port=9222` 在跑？Nimblehand 会通过 `DevToolsActivePort` 自动发现，无需配置。
+
+> Chromium 136+ 要求调试端口绑定非默认用户目录，Edge 157 则对**每条新 CDP 连接**询问授权。短命 CLI 因此会每条命令弹一次；守护进程长期持有一条连接，所以只在它启动时问一次，之后无论跑多少条命令都不再问。`nimblehand daemon install` 把它注册为开机自启，正是为了让这一次发生在你决定的时候，而不是任务跑到一半。
+>
+> **装扩展可以彻底免除弹窗。** `chrome.debugger` 受扩展权限体系管辖，不经过远程调试闸门，通道 A 从头到尾不问。
+
+两条通道同时存在时可以强制指定：
+
+```bash
+nimblehand browser tabs --via ext
+nimblehand browser tabs --via cdp
+```
+
+## 快速开始
+
+```bash
+nimblehand doctor              # 逐通道体检
+
+nimblehand browser tabs        # * 标记当前工作标签页
+nimblehand browser use 3
+nimblehand browser snap        # 可交互元素的 @eN 引用
+nimblehand browser click @e5
+nimblehand browser snap        # 确认发生了什么变化
+```
+
+原生应用：
+
+```bash
+nimblehand desktop windows
+nimblehand desktop use 2       # 也可用标题：use "计算器"
+nimblehand desktop snap        # @wN 引用的无障碍树
+nimblehand desktop click @w9
+nimblehand desktop set @w4 "内容"
+```
+
+## 命令
+
+### browser
+
+| 命令 | 作用 |
+|---|---|
+| `tabs` | 列出标签页，`*` 标记当前工作页 |
+| `use <序号\|id\|标题>` | 切换工作标签页 |
+| `open <url>` | 新开标签页并切过去 |
+| `close [序号\|id]` | 关闭标签页 |
+| `snap [-i] [--all] [--max N]` | 生成带引用的快照 |
+| `click <@eN>` | 点击引用（会先滚动到可见） |
+| `fill <@eN> <文本>` | 聚焦、清空、写入 |
+| `type <文本>` | 向当前焦点输入（`--slow` 逐键派发） |
+| `key <组合键>` | `Enter`、`Ctrl+Enter`、`Escape`、`ArrowDown` |
+| `nav <url>` | 跳转并等待加载 |
+| `text [--max N]` | 页面可见文本 |
+| `js <表达式>` | 执行表达式，结果按 JSON 返回 |
+| `shot [路径]` | 截图存 PNG |
+| `wait <毫秒\|选择器\|@eN>` | 等待条件成立 |
+
+### desktop
+
+| 命令 | 作用 |
+|---|---|
+| `windows` | 列出可见窗口 |
+| `use <序号\|标题>` | 选中窗口 |
+| `snap [--depth N] [--max N]` | 带引用的无障碍树 |
+| `click <@wN>` | 优先 Invoke/Toggle/Select，否则真实鼠标点击 |
+| `set <@wN> <文本>` | 写入控件 |
+| `type <文本>` | 向焦点控件输入 |
+| `key <组合键>` | 例如 `Ctrl+S` |
+| `app <exe\|名称>` | 启动并选中 |
+| `shot [路径]` | 截取窗口 |
+
+### 维护
+
+```bash
+nimblehand doctor     # 逐通道健康检查
+nimblehand pair       # 打印配对令牌
+nimblehand install    # 安装技能并打印扩展步骤
+nimblehand stop       # 停止守护进程
+```
+
+## 引用
+
+`@eN` 与 `@wN` 绑定的是元素本身而不是坐标，所以滚动不会让它们失效；导航、DOM 重建或重新快照会让它们失效。顺序始终是：操作、快照、确认。
+
+任意命令加 `--json` 都会输出结构化结果，便于解析。
+
+## 工作原理
+
+```mermaid
+flowchart LR
+    A[代理] -->|一条短命令| B[nimblehand CLI]
+    B -->|本机回环 WebSocket| C[守护进程]
+    C -->|通道 A：chrome.debugger 隧道| D[扩展]
+    C -->|通道 B：DevTools 协议| E[浏览器调试端口]
+    D --> F[真实标签页]
+    E --> F
+    B -->|PowerShell + .NET UIA| G[Windows 无障碍树]
+    G --> H[原生窗口]
+```
+
+- **守护进程**是唯一常驻进程，也是唯一持有浏览器连接的进程。每次 CLI 调用只是一次回环往返。
+- **扩展**是哑隧道：转发 CDP 方法、回传结果。所有逻辑都在 CLI 里，因此两条通道行为完全一致。
+- **桌面通道**跑一个小 PowerShell 脚本，用的是 Windows 自带的 .NET UI Automation 程序集——不需要 Python、pip 或原生模块。
+
+## 实机实测
+
+Windows 11、Edge 157、14 个标签页：
+
+| 动作 | 耗时 |
+|---|---|
+| 浏览器命令（守护进程热态） | **0.19 – 0.31 秒** |
+| 浏览器命令（冷启） | 1.6 – 4.8 秒 |
+| `browser snap`（3.9 KB，26 个元素） | 0.28 秒 |
+| `browser text` | 0.26 秒 |
+| `desktop windows` | 0.85 秒 |
+| `desktop snap`（记事本，约 90 节点） | 2.4 秒 |
+| `desktop app`（启动并选中） | 2.3 秒 |
+
+快照只保留可交互元素，所以 1752 个节点的页面会压成 4 KB 的清单。
+
+## 安全模型
+
+- 守护进程只监听 `127.0.0.1`。
+- 每条连接都必须携带 `~/.nimblehand/token` 里的令牌（首次运行生成，权限 0600）。
+- WebSocket 的 `Origin` 必须是浏览器扩展来源，普通网页一律拒绝。
+- 扩展声明 `debugger` 与 `<all_urls>`，这是驱动任意标签页的必要条件；不连接时它什么也不做。
+- 数据不出本机：无遥测、无云端、无账号。
+
+具备这些命令的代理可以以你的身份操作任何已登录站点。请把令牌当作密码保管，会话结束时用 `nimblehand stop` 关掉守护进程。
+
+## 常见问题
+
+**报 `browser-awaiting-consent`**——浏览器在等远程调试授权。点一次「允许」，或改用扩展通道彻底免除弹窗。
+
+**报 `no-debug-port`**——既没有可用调试端口，扩展也没连上。运行 `nimblehand install`。
+
+**桌面点击没反应**——目标窗口是管理员权限，而 CLI 不是。Windows 阻止非提权进程驱动提权窗口，把终端也以管理员身份运行。
+
+**升级后报 `unknown-op`**——守护进程还在跑旧代码。下一条命令会自动重启它；没有的话执行 `nimblehand stop`。
+
+**某个控件读不到树**——画布类应用和部分 Electron 外壳不暴露无障碍节点。改用 `desktop shot` 配合坐标。
+
+## 开发
+
+```bash
+git clone https://github.com/miku1130/nimblehand.git
+cd nimblehand
+node test/run.js       # 单测 + 端到端，零依赖
+node tools/make-icons.js
+```
+
+测试会拉起真实的守护进程和一个假扩展，因此不需要浏览器也能覆盖完整转发链路。
+
+## 许可
+
+MIT
