@@ -13,11 +13,18 @@ nimblehand desktop app notepad
 nimblehand desktop set @w4 "内容"
 ```
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/miku1130/nimblehand/main/docs/images/tab-group-strip.png" width="820" alt="代理操作的标签全部收进紫色的 nimblehand 标签组">
+</p>
+
+<p align="center"><sub>代理碰过的标签都归进同一个组——你的标签还是你的。</sub></p>
+
 ---
 
 ## 目录
 
 - [为什么需要它](#为什么需要它)
+- [效果](#效果)
 - [环境要求](#环境要求)
 - [开始使用](#开始使用)
   - [方式一 —— 让 AI 自己装](#方式一--让-ai-自己装)
@@ -55,6 +62,45 @@ Nimblehand 把真正可用的两条通道收进同一个接口：
 - **桌面**——真实窗口，通过 Windows 无障碍树定位。
 
 代理得到的是短小、确定的命令；用户保住了自己的登录态；没有任何东西是模拟的。
+
+---
+
+## 效果
+
+**任务进行中的真实窗口。** 代理开了两个标签，Edge 把它们收进紫色的 `nimblehand` 组。窗口里其它部分没有任何变化。
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/miku1130/nimblehand/main/docs/images/browser-window.png" width="760" alt="Edge 窗口，nimblehand 标签组里有两个标签">
+</p>
+
+**原生应用，靠结构驱动。** 代理通过 Windows 无障碍树依次点击 `1 2 × 3 4 =`——不用坐标，也不会在循环里截图——然后从同一棵树里读回 `408`。
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/miku1130/nimblehand/main/docs/images/desktop-calculator.png" width="290" alt="Windows 计算器显示 12 × 34 = 408">
+</p>
+
+产生这张图的命令：
+
+```console
+$ nimblehand browser open https://example.com --new-window
+已打开 [786166271] https://example.com
+$ nimblehand browser open https://developer.mozilla.org
+已打开 [786166272] https://developer.mozilla.org
+
+$ nimblehand desktop use "计算器"
+已选中：计算器（hwnd 2298416）
+$ nimblehand desktop snap
+计算器
+[@w24] Button "清除"
+[@w32] Button "乘以"
+[@w35] Button "等于"
+[@w38] Button "一"
+...
+$ nimblehand desktop click @w38   # 一
+已点击 @w38（Button "一"，方式 invoke）
+$ nimblehand desktop snap | grep 显示为
+        [@w12] Text "显示为 408"
+```
 
 ---
 
@@ -131,9 +177,15 @@ nimblehand browser tabs
 
 这一条命令会启动守护进程，扩展在一秒内自己找到它——不用抄令牌，也不用填地址。跑 `nimblehand doctor`，扩展那一行应该显示 `connected`。
 
-**配对是自动的。** 扩展发现本地没有令牌时，会向 `http://127.0.0.1:47821/pair` 索取。守护进程只在请求携带浏览器扩展来源（`chrome-extension://`）时才应答——`Origin` 是浏览器加上的头，网页无法伪造。配对完成后令牌存入 `chrome.storage.local`，之后一直复用。
+**配对是自动的。** 扩展发现本地没有令牌时，会向 `http://127.0.0.1:47821/pair` 索取。配对完成后令牌存入 `chrome.storage.local`，之后一直复用。
 
-> 为什么不锁定单个扩展 ID？Chrome 尊重 `manifest.json` 里的 `key`，可以从公钥推出稳定 ID；但 Edge 对「加载解压缩的扩展」忽略 `key`，ID 由目录路径算出，锁定 ID 在 Edge 上必然失配。两种做法下的本机进程边界其实一样——任何能读 `~/.nimblehand/token` 的程序本来就赢了，恶意扩展的能力也远大于这个接口。
+这个接口按「谁能读到响应」判定，而不是按「谁发了请求」：
+
+- **网页**发起跨域请求一定带 `Origin`（`http(s)://` 或 `null`）。带了就回 `403`，令牌进不了页面脚本。
+- 网页改用 `mode: 'no-cors'` 能发出请求，但响应是不透明的，读不到正文。
+- **扩展**声明了 `host_permissions`，Chromium 对它整体跳过 CORS：`fetch` 不送 `Origin`，也不需要 CORS 头。所以「没有 Origin **并且** 能读到 JSON」这个组合只有扩展能成立。
+
+> 为什么不锁定单个扩展 ID？解压缩扩展的 ID 并不稳定：它可能来自 manifest 的 `key`，可能由目录路径算出，重载一次还可能变。锁定 ID 会在你最不希望出问题的那台机器上失配。两种做法下的本机进程边界本来就一样——任何能读 `~/.nimblehand/token` 的程序已经赢了，恶意扩展的能力也远大于这个接口。
 
 #### 调试授权弹窗会自动替你点掉
 
@@ -171,6 +223,8 @@ nimblehand browser click @e5
 nimblehand browser snap        # 确认发生了什么变化
 ```
 
+代理碰过的标签会被收进一个紫色的 **`nimblehand` 标签组**，你一眼就能看出哪些页面正被它驱动、哪些还是你自己的。已经被你分进其它标签组的页面会原样不动——它绝不拆散你的布局。标签组只是视觉标注，命令行为完全一样；`browser tabs` 里组成员会带 `⟨nimblehand⟩` 标记。
+
 读取、填表、跳转：
 
 ```bash
@@ -205,7 +259,7 @@ nimblehand desktop set @w4 "内容"
 |---|---|
 | `tabs` | 列出标签页，`*` 标记当前工作页 |
 | `use <序号\|id\|标题>` | 切换工作标签页 |
-| `open <url>` | 新开标签页并切过去 |
+| `open <url> [--new-window]` | 新开标签页并切过去；`--new-window` 另开独立窗口，不动用户当前布局 |
 | `close [序号\|id]` | 关闭标签页 |
 | `snap [-i] [--all] [--max N]` | 生成带引用的快照 |
 | `click <@eN>` | 点击引用（会先滚动到可见） |
@@ -269,6 +323,33 @@ flowchart LR
     G --> H[原生窗口]
 ```
 
+一条命令的完整路径。注意浏览器握手只发生在守护进程启动时，不是每条命令一次：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as 代理
+    participant C as CLI
+    participant D as 守护进程
+    participant X as 扩展
+    participant T as 真实标签页
+
+    Note over D,X: 守护进程启动时发生一次
+    X->>D: 自动发现 /pair → 取令牌 → 连接
+    D-->>X: hello-ack
+
+    A->>C: nimblehand browser click @e5
+    C->>D: WebSocket + 令牌
+    D->>X: CDP 方法（Input.dispatchMouseEvent）
+    X->>T: chrome.debugger.sendCommand
+    T-->>X: 结果
+    X-->>D: 回包
+    D-->>C: 回包
+    C-->>A: 已点击 @e5 · 0.2 秒
+
+    Note over C,D: 每条命令只做一次回环往返——浏览器连接早就开着
+```
+
 - **守护进程**是唯一常驻进程，也是唯一持有浏览器连接的进程。每次 CLI 调用只是一次回环往返。
 - **扩展**是哑隧道：转发 CDP 方法、回传结果。所有逻辑都在 CLI 里，因此两条通道行为完全一致。
 - **桌面通道**跑一个小 PowerShell 脚本，用的是 Windows 自带的 .NET UI Automation 程序集——不需要 Python、pip 或原生模块。
@@ -276,6 +357,8 @@ flowchart LR
 ### 两条浏览器通道
 
 **通道 A——扩展（推荐）。** 一个极薄的 Manifest V3 扩展，把 `chrome.debugger` 包成 WebSocket 隧道。它不需要调试端口，因此 Chromium 从不弹远程调试授权，重启后也自动恢复。加载一次，之后它自己配对。
+
+标签组也归它管（`chrome.tabs.group`）——所以 `nimblehand` 标签组需要这条通道。只有调试端口时代理照样能用，只是标签不会被标注。
 
 **通道 B——调试端口（兜底）。** 浏览器已经带 `--remote-debugging-port=9222` 在跑？Nimblehand 会通过 `DevToolsActivePort` 自动发现，无需配置。
 
@@ -304,16 +387,19 @@ nimblehand browser tabs   # 生成新令牌并启动守护进程
 
 ## 实机实测
 
-Windows 11、Edge 157、i7、14 个标签页：
+Windows 11、Edge 157、i7、14 个标签页。扩展通道、守护进程热态，三次取中位数：
 
 | 动作 | 耗时 |
 |---|---|
-| 浏览器命令（守护进程热态） | **0.19 – 0.31 秒** |
+| `browser tabs` | **0.13 秒** |
+| `browser text` | 0.14 秒 |
+| `browser js` | 0.14 秒 |
+| `browser snap` | 0.19 秒 |
+| `browser shot` | 0.19 秒 |
 | 浏览器命令（冷启） | 1.6 – 4.8 秒 |
-| `browser snap`（3.9 KB，26 个元素） | 0.28 秒 |
-| `browser text` | 0.26 秒 |
-| `desktop windows` | 0.85 秒 |
-| `desktop snap`（记事本，约 90 节点） | 2.4 秒 |
+| `desktop windows` | 0.76 秒 |
+| `desktop click` | 0.81 秒 |
+| `desktop snap`（计算器，约 50 节点） | 0.87 秒 |
 | `desktop app`（启动并选中） | 2.3 秒 |
 
 热态与冷启的差距就是浏览器握手。把连接留在守护进程里，这一块开销就消失了。
@@ -324,7 +410,7 @@ Windows 11、Edge 157、i7、14 个标签页：
 
 - 守护进程只监听 `127.0.0.1`。
 - 每条连接都必须携带 `~/.nimblehand/token` 里的令牌（首次运行生成，权限 0600）。
-- WebSocket 的 `Origin` 必须是浏览器扩展来源，普通网页一律拒绝。
+- 每次 WebSocket 升级都必须携带令牌；带网页 `Origin` 的请求一律拒绝，恶意站点连套接字都打不开。
 - 扩展声明 `debugger` 与 `<all_urls>`，这是驱动任意标签页的必要条件；不连接时它什么也不做。
 - 数据不出本机：无遥测、无云端、无账号。
 
@@ -345,6 +431,8 @@ Windows 11、Edge 157、i7、14 个标签页：
 **升级后报 `unknown-op`**——守护进程还在跑旧代码。下一条命令会自动重启它；没有的话执行 `nimblehand stop`。
 
 **某个控件读不到树**——画布类应用和部分 Electron 外壳不暴露无障碍节点。改用 `desktop shot` 配合坐标。
+
+**桌面报 `ref-stale`**——窗口布局在你上次快照之后变了。每个 `@wN` 在动作前都会核对角色和名称，所以控件移位时会明确失败，而不是点到别的按钮上。重新运行 `desktop snap`。
 
 ---
 

@@ -34,7 +34,11 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 $AE = [System.Windows.Automation.AutomationElement]
 $Walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
 
-$request = [Console]::In.ReadToEnd() | ConvertFrom-Json
+# Redirected stdin is decoded with the console code page by default on PowerShell 5.1,
+# which mangles CJK control names arriving as UTF-8 JSON. Read the raw stream instead.
+$stdin = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), [System.Text.Encoding]::UTF8)
+$request = $stdin.ReadToEnd() | ConvertFrom-Json
+$stdin.Dispose()
 $action = $request.action
 
 function Write-Result($obj) {
@@ -80,6 +84,53 @@ function Get-WindowByHwnd($hwnd) {
   $el = $AE::FromHandle($intPtr)
   if ($el -eq $null) { throw "window-not-found:$hwnd" }
   return $el
+}
+
+# A path is only stable while the tree is. Calculator clears its history panel on
+# "Clear", which shifts every sibling index below it and breaks every later ref.
+# So when a path no longer resolves, fall back to the element's identity: role + name.
+# Ambiguity is refused rather than guessed - clicking the wrong control is worse than
+# asking for a fresh snapshot.
+function Find-ByRoleName($root, [string]$role, [string]$name, [int]$limit = 3000) {
+  if ([string]::IsNullOrWhiteSpace($role) -or [string]::IsNullOrWhiteSpace($name)) { return $null }
+  $matches = New-Object System.Collections.ArrayList
+  $queue = New-Object System.Collections.Queue
+  $queue.Enqueue($root)
+  $seen = 0
+  while ($queue.Count -gt 0 -and $seen -lt $limit) {
+    $node = $queue.Dequeue()
+    $seen++
+    if (-not [object]::ReferenceEquals($node, $root)) {
+      if ((Get-Role $node) -eq $role -and $node.Current.Name -eq $name) {
+        $null = $matches.Add($node)
+        if ($matches.Count -gt 1) { return $null }
+      }
+    }
+    $child = $Walker.GetFirstChild($node)
+    while ($child -ne $null) {
+      $queue.Enqueue($child)
+      $child = $Walker.GetNextSibling($child)
+    }
+  }
+  if ($matches.Count -eq 1) { return $matches[0] }
+  return $null
+}
+
+# Resolve a path, but only trust it if the element is still the one the ref meant.
+# A path can resolve to a *different* control after a layout shift, and clicking that
+# silently is far worse than failing loudly - so identity is verified, not assumed.
+function Get-ElementByPathOrName($root, [string]$path, [string]$role, [string]$name) {
+  $hasIdentity = (-not [string]::IsNullOrWhiteSpace($role)) -and (-not [string]::IsNullOrWhiteSpace($name))
+  try {
+    $el = Get-ElementByPath $root $path
+    if (-not $hasIdentity) { return $el }
+    if ((Get-Role $el) -eq $role -and $el.Current.Name -eq $name) { return $el }
+  } catch { }
+  if ($hasIdentity) {
+    $found = Find-ByRoleName $root $role $name
+    if ($found -ne $null) { return $found }
+  }
+  throw 'ref-stale:控件已不在原位置，重新运行 desktop snap'
 }
 
 function Invoke-Element($el, $hwnd) {
@@ -235,13 +286,13 @@ try {
 
     'click' {
       $root = Get-WindowByHwnd $request.hwnd
-      $el = Get-ElementByPath $root $request.path
+      $el = Get-ElementByPathOrName $root $request.path $request.role $request.name
       $result.via = Invoke-Element $el $request.hwnd
     }
 
     'set' {
       $root = Get-WindowByHwnd $request.hwnd
-      $el = Get-ElementByPath $root $request.path
+      $el = Get-ElementByPathOrName $root $request.path $request.role $request.name
       $pattern = $null
       if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
         $pattern.SetValue([string]$request.text)

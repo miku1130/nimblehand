@@ -56,6 +56,122 @@ async function waitFor(fn, timeoutMs = 6000) {
   }
 }
 
+/**
+ * 在 vm 里跑真的 background.js，用最小 chrome 桩驱动标签组逻辑。
+ * 扩展没有构建步骤，也不需要真浏览器——这样分组规则可以被逐条断言。
+ */
+function loadExtensionInVm() {
+  const vm = require('vm');
+  const source = fs.readFileSync(path.join(ROOT, 'extension', 'background.js'), 'utf8');
+
+  const store = { url: 'ws://127.0.0.1:1', token: 'vm-token' };
+  const tabs = [];
+  const groups = [];
+  let nextGroupId = 100;
+
+  const event = () => ({ addListener() {} });
+
+  const chrome = {
+    storage: {
+      local: {
+        async get(keys) {
+          const out = {};
+          for (const key of keys) if (key in store) out[key] = store[key];
+          return out;
+        },
+        async set(values) { Object.assign(store, values); },
+        async remove(keys) { for (const key of keys) delete store[key]; }
+      }
+    },
+    tabs: {
+      onRemoved: event(),
+      async query() { return tabs.map((t) => ({ ...t })); },
+      async get(id) {
+        const tab = tabs.find((t) => t.id === id);
+        if (!tab) throw new Error(`No tab with id: ${id}`);
+        return { ...tab };
+      },
+      async create({ url }) {
+        const tab = {
+          id: 900 + tabs.length,
+          title: url,
+          url,
+          active: true,
+          windowId: 10,
+          pinned: false,
+          groupId: -1
+        };
+        tabs.push(tab);
+        return { ...tab };
+      },
+      async remove(id) {
+        const index = tabs.findIndex((t) => t.id === id);
+        if (index >= 0) tabs.splice(index, 1);
+      },
+      async group({ tabIds, groupId }) {
+        let target = groupId;
+        if (target === undefined) {
+          target = nextGroupId++;
+          const owner = tabs.find((t) => t.id === tabIds[0]);
+          groups.push({ id: target, title: '', color: 'grey', windowId: owner.windowId });
+        }
+        for (const id of tabIds) {
+          const tab = tabs.find((t) => t.id === id);
+          if (tab.pinned) throw new Error('Cannot group a pinned tab');
+          tab.groupId = target;
+        }
+        return target;
+      }
+    },
+    tabGroups: {
+      async get(id) {
+        const group = groups.find((g) => g.id === id);
+        if (!group) throw new Error(`No group with id: ${id}`);
+        return { ...group };
+      },
+      async update(id, props) {
+        const group = groups.find((g) => g.id === id);
+        if (!group) throw new Error(`No group with id: ${id}`);
+        Object.assign(group, props);
+        return { ...group };
+      }
+    },
+    debugger: {
+      onDetach: event(),
+      async attach() {},
+      async detach() {},
+      async sendCommand() { return {}; }
+    },
+    alarms: { create() {}, onAlarm: event() },
+    runtime: {
+      getManifest: () => ({ version: '1.1.0' }),
+      onStartup: event(),
+      onInstalled: event(),
+      onMessage: event()
+    }
+  };
+
+  const sandbox = {
+    chrome,
+    console,
+    navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0) Edg/157.0' },
+    setTimeout,
+    clearTimeout,
+    fetch: async () => { throw new Error('offline'); },
+    WebSocket: class {
+      constructor() { this.readyState = 0; }
+      close() {}
+      send() {}
+    }
+  };
+  sandbox.self = sandbox;
+  sandbox.globalThis = sandbox;
+
+  vm.createContext(sandbox);
+  vm.runInContext(source, sandbox, { filename: 'extension/background.js' });
+  return { ctx: sandbox, tabs, groups, store };
+}
+
 async function main() {
   process.stdout.write('nimblehand 测试\n\n单测\n');
 
@@ -127,6 +243,47 @@ async function main() {
     assert.strictEqual(resolveKey('ArrowUp').key, 'ArrowUp');
   });
 
+  await test('标签组：新建、复用、避开用户分组、按窗口隔离', async () => {
+    const { ctx, tabs, groups } = loadExtensionInVm();
+
+    // 1) 未分组的标签 → 新建紫色 nimblehand 组
+    tabs.push({ id: 1, title: 'A', url: 'https://a', active: true, windowId: 10, pinned: false, groupId: -1 });
+    const first = await ctx.ensureGroup(1);
+    assert.strictEqual(first.grouped, true);
+    const created = groups.find((g) => g.id === first.groupId);
+    assert.strictEqual(created.title, 'nimblehand');
+    assert.strictEqual(created.color, 'purple');
+    assert.strictEqual(tabs[0].groupId, first.groupId);
+
+    // 2) 同窗口的第二个标签直接并组，不新建
+    tabs.push({ id: 2, title: 'B', url: 'https://b', active: false, windowId: 10, pinned: false, groupId: -1 });
+    const second = await ctx.ensureGroup(2);
+    assert.strictEqual(second.groupId, first.groupId);
+    assert.ok(!second.created, '不应新建组');
+    assert.strictEqual(groups.length, 1);
+
+    // 3) 用户自己的分组绝不动
+    groups.push({ id: 77, title: '工作', color: 'blue', windowId: 10 });
+    tabs.push({ id: 3, title: 'C', url: 'https://c', active: false, windowId: 10, pinned: false, groupId: 77 });
+    const third = await ctx.ensureGroup(3);
+    assert.strictEqual(third.grouped, false);
+    assert.strictEqual(third.reason, 'in-user-group');
+    assert.strictEqual(tabs[2].groupId, 77, '用户的组不应被拆散');
+
+    // 4) 另一个窗口各建各的组，避免把标签搬窗口
+    tabs.push({ id: 4, title: 'D', url: 'https://d', active: true, windowId: 20, pinned: false, groupId: -1 });
+    const fourth = await ctx.ensureGroup(4);
+    assert.strictEqual(fourth.grouped, true);
+    assert.notStrictEqual(fourth.groupId, first.groupId);
+    assert.strictEqual(groups.find((g) => g.id === fourth.groupId).windowId, 20);
+
+    // 5) tabs 列表带上分组标题，CLI 才能标出来
+    const listed = await ctx.dispatch({ op: 'tabs' });
+    assert.strictEqual(listed.tabs.find((t) => t.id === 1).group, 'nimblehand');
+    assert.strictEqual(listed.tabs.find((t) => t.id === 3).group, '工作');
+    assert.strictEqual(listed.tabs.find((t) => t.id === 4).group, 'nimblehand');
+  });
+
   process.stdout.write('\n端到端\n');
 
   const token = 'test-token-' + Date.now();
@@ -191,6 +348,9 @@ async function main() {
         if (msg.op === 'cdp') {
           ext.send(JSON.stringify({ id: msg.id, ok: true, result: { echo: msg.method } }));
         }
+        if (msg.op === 'group') {
+          ext.send(JSON.stringify({ id: msg.id, ok: true, grouped: true, groupId: 42 }));
+        }
       });
 
       const result = await new Promise((resolve) => {
@@ -202,6 +362,28 @@ async function main() {
       });
       assert.strictEqual(result.ok, true);
       assert.strictEqual(result.result.echo, 'Page.navigate');
+
+      // 标签组是扩展独有能力，必须经扩展转发（页面自身走哪条通道无关）
+      const grouped = await new Promise((resolve) => {
+        cli.addEventListener('message', function onMsg(event) {
+          const msg = JSON.parse(event.data);
+          if (msg.id === 3) { cli.removeEventListener('message', onMsg); resolve(msg); }
+        });
+        cli.send(JSON.stringify({ id: 3, op: 'group', tabId: 7 }));
+      });
+      assert.strictEqual(grouped.grouped, true);
+      assert.strictEqual(grouped.groupId, 42);
+
+      // 强制走调试端口时，标签组仍然要经扩展完成
+      cli.send(JSON.stringify({ id: 4, op: 'hello', via: 'cdp' }));
+      const groupedViaCdp = await new Promise((resolve) => {
+        cli.addEventListener('message', function onMsg(event) {
+          const msg = JSON.parse(event.data);
+          if (msg.id === 5) { cli.removeEventListener('message', onMsg); resolve(msg); }
+        });
+        setTimeout(() => cli.send(JSON.stringify({ id: 5, op: 'group', tabId: 7 })), 100);
+      });
+      assert.strictEqual(groupedViaCdp.grouped, true, '--via cdp 时标签组仍应走扩展');
 
       // 错误令牌必须被拒
       const rejected = await new Promise((resolve) => {

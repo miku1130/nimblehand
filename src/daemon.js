@@ -78,6 +78,17 @@ async function handleCli(conn, msg) {
     return;
   }
 
+  // 标签组只存在于扩展 API 里，调试端口协议没有对应命令：
+  // 无论当前页面走哪条通道，标注都只能经扩展完成。
+  if (msg.op === 'group') {
+    if (!(extConn && !extConn.closed)) {
+      conn.send(JSON.stringify({ id: msg.id, ok: false, error: 'extension-not-connected' }));
+      return;
+    }
+    forwardToExtension(conn, msg);
+    return;
+  }
+
   const useExt = router.prefer !== 'cdp' && extConn && !extConn.closed;
   if (useExt) {
     forwardToExtension(conn, msg);
@@ -148,15 +159,19 @@ function onConnection(conn) {
  * 自动配对：把令牌发给本机的浏览器扩展。
  *
  * 为什么按「来源类型」而不是按固定扩展 ID 校验：
- *   Chrome 尊重 manifest 里的 key，可以从公钥推导出稳定 ID；
- *   但 Edge 对「加载解压缩的扩展」忽略 key，ID 由目录路径算出，
- *   同一份扩展换台机器就是另一个 ID。按固定 ID 校验会直接失配。
+ *   扩展 ID 并不稳定——Edge 加载解压缩的扩展时，ID 由目录路径或 manifest 的 key
+ *   决定，同一份代码换个机器、甚至重载一次就可能变。按固定 ID 校验必然失配。
  *
- * 这样做的安全性仍然成立：
- *   - 端口只监听回环，外部网络够不到
- *   - Origin 是浏览器加上的头，普通网页无法把它伪造成 chrome-extension://
- *   - 恶意扩展虽然能拿到令牌，但它本来就能读 ~/.nimblehand/token——
- *     本机进程边界没有因为这个接口而变弱
+ * 谁来判定「这是浏览器扩展」，靠的是响应可读性而不是 Origin：
+ *   - 网页发起跨域 fetch 一定带 Origin（http/https 或 null），携带它就回 403，
+ *     这类请求拿不到令牌。
+ *   - 网页若用 no-cors 发起，不带 Origin，但响应是不透明的，同样读不到。
+ *   - 扩展声明了 host_permissions，Chromium 对它整体跳过 CORS，
+ *     fetch 既不送 Origin 也不需要 Access-Control-Allow-Origin，因此「没有
+ *     Origin，且能读到 JSON」这一组合实际只有扩展能成立。
+ *
+ * 本机进程当然也能直接取走令牌，但它本来就能读 ~/.nimblehand/token——
+ * 进程边界没有因为这个接口而变弱。
  */
 function handleHttp(req, res) {
   let url;
@@ -168,19 +183,20 @@ function handleHttp(req, res) {
   if (url.pathname !== '/pair') return false;
 
   const origin = req.headers.origin || '';
-  const fromExtension = origin.startsWith('chrome-extension://') || origin.startsWith('moz-extension://');
-  if (!fromExtension) {
+  const isExtension = origin.startsWith('chrome-extension://') || origin.startsWith('moz-extension://');
+  // 带了 Origin 又不是扩展 = 网页，直接拒绝；不带 Origin 的交给响应可读性把关
+  if (origin && !isExtension) {
     res.writeHead(403, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: false, error: 'origin-not-allowed' }));
     return true;
   }
 
   const port = req.socket.localPort;
-  res.writeHead(200, {
-    'Content-Type': 'application/json',
-    'Access-Control-Allow-Origin': origin,
-    'Cache-Control': 'no-store'
-  });
+  const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
+  // 只有扩展才需要显式 CORS 头；不给网页留可读通道
+  if (isExtension) headers['Access-Control-Allow-Origin'] = origin;
+
+  res.writeHead(200, headers);
   res.end(JSON.stringify({ ok: true, port, token: readToken(), pid: process.pid }));
   return true;
 }

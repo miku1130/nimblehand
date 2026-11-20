@@ -134,16 +134,34 @@ function requireRef(state, ref) {
   return bucket[ref];
 }
 
+/**
+ * 把正在使用的标签页收进「nimblehand」标签组。
+ *
+ * 用户得随时能看出自己的浏览器里哪些页面正被代理占用，这正是标签组的作用。
+ * 属于扩展 API，调试端口通道没有对应能力，因此全程尽力而为：
+ * 失败只是少一个视觉标注，绝不影响命令本身，也不会在输出里报错。
+ */
+async function ensureGrouped(channel, state, tabId) {
+  const bucket = state.browser && state.browser.tabId === tabId ? state.browser : null;
+  if (bucket && bucket.groupChecked) return null;
+  const res = await channel.group(tabId);
+  // 只有「确实处理过」才记下，扩展没连上或版本旧时留待下一条命令重试
+  if (bucket && res && (res.grouped || res.reason === 'in-user-group')) bucket.groupChecked = true;
+  return res;
+}
+
 async function ensureTab(channel, state, explicitTab) {
   const target = explicitTab !== undefined ? explicitTab : state.browser && state.browser.tabId;
   if (target !== undefined && target !== null) {
     await channel.attach(target);
+    await ensureGrouped(channel, state, target);
     return target;
   }
   const tabs = await channel.tabs();
   const active = tabs.find((t) => t.active) || tabs[0];
   if (!active) throw new Error('浏览器里没有可用的标签页');
   await channel.attach(active.id);
+  await ensureGrouped(channel, state, active.id);
   return active.id;
 }
 
@@ -172,7 +190,8 @@ async function cmdTabs(ctx) {
   const activeId = ctx.state.browser && ctx.state.browser.tabId;
   tabs.forEach((tab, index) => {
     const marker = tab.id === activeId ? '*' : ' ';
-    process.stdout.write(`${marker} [${index + 1}] ${tab.title || '(无标题)'}\n      ${tab.url}\n`);
+    const tag = tab.group === 'nimblehand' ? '  ⟨nimblehand⟩' : '';
+    process.stdout.write(`${marker} [${index + 1}] ${tab.title || '(无标题)'}${tag}\n      ${tab.url}\n`);
   });
 }
 
@@ -198,6 +217,7 @@ async function cmdUse(ctx) {
 
   await channel.attach(picked.id);
   ctx.state.browser = { tabId: picked.id, generation: 0, refs: {} };
+  await ensureGrouped(channel, ctx.state, picked.id);
   writeState(ctx.state);
   channel.close();
   process.stdout.write(`已切换：${picked.title || '(无标题)'}\n${picked.url}\n`);
@@ -207,12 +227,16 @@ async function cmdOpen(ctx) {
   const url = ctx.args[0];
   if (!url) throw new Error('用法：nimblehand browser open <url>');
 
-  // 只给了域名时补上协议，省掉一次「找不到页面」的往返
-  const target = /^[a-z]+:\/\//i.test(url) ? url : `https://${url}`;
+  // 只给了域名时补上协议，省掉一次「找不到页面」的往返。
+  // 协议名允许连字符，否则 chrome-extension:// 之类会被误补成 https://
+  const target = /^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url}`;
   const channel = await openChannel({ via: ctx.flags.via });
-  const tab = await channel.open(target);
-  await waitReady(channel);
+  // --new-window：另开一个窗口跑任务，不打断用户当前窗口的标签布局
+  const tab = await channel.open(target, { newWindow: Boolean(ctx.flags['new-window']) });
   ctx.state.browser = { tabId: tab.id, generation: 0, refs: {} };
+  // 代理自己开的页面，直接归到自己名下，别混进用户的标签里
+  await ensureGrouped(channel, ctx.state, tab.id);
+  await waitReady(channel);
   writeState(ctx.state);
   channel.close();
   process.stdout.write(`已打开 [${tab.id}] ${tab.title || target}\n`);
@@ -389,7 +413,16 @@ async function cmdJs(ctx) {
 async function cmdShot(ctx) {
   const channel = await openChannel({ via: ctx.flags.via });
   await ensureTab(channel, ctx.state);
-  const { data } = await channel.send('Page.captureScreenshot', { format: 'png' });
+
+  // 被遮挡的后台标签页要等到下一次渲染帧才能截图，实测会卡住几十秒。
+  // 先提到前台；引擎拒绝时退回 fromSurface:false，从渲染进程直接取帧。
+  await channel.send('Page.bringToFront', {}).catch(() => {});
+  let data;
+  try {
+    ({ data } = await channel.send('Page.captureScreenshot', { format: 'png' }));
+  } catch (_) {
+    ({ data } = await channel.send('Page.captureScreenshot', { format: 'png', fromSurface: false }));
+  }
   channel.close();
   const out = path.resolve(ctx.args[0] || `shot-${Date.now()}.png`);
   fs.writeFileSync(out, Buffer.from(data, 'base64'));

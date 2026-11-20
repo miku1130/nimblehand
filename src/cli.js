@@ -46,7 +46,7 @@ USAGE
 BROWSER  (real Edge/Chrome via extension or debug port)
   browser tabs                   list tabs; * marks the active one
   browser use <n|id|title>       switch the working tab
-  browser open <url>             open a new tab and make it active
+  browser open <url> [--new-window]  open a new tab (or a separate window)
   browser close [n|id]           close a tab (default: the active one)
   browser snap [-i|--all]        snapshot with @eN refs (default: interactive only)
   browser click <@eN>            click a ref

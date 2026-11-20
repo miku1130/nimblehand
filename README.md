@@ -13,11 +13,18 @@ nimblehand desktop app notepad
 nimblehand desktop set @w4 "hello"
 ```
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/miku1130/nimblehand/main/docs/images/tab-group-strip.png" width="820" alt="The agent's tabs, collected into a purple nimblehand tab group">
+</p>
+
+<p align="center"><sub>Every tab the agent touches lands in one visible group — yours stay yours.</sub></p>
+
 ---
 
 ## Contents
 
 - [Why this exists](#why-this-exists)
+- [See it](#see-it)
 - [Requirements](#requirements)
 - [Get started](#get-started)
   - [Option A — let your AI agent do it](#option-a--let-your-ai-agent-do-it)
@@ -55,6 +62,45 @@ Nimblehand takes the two channels that actually work and puts them behind one in
 - **Desktop** — the real window, addressed through the Windows accessibility tree.
 
 The agent gets short, deterministic commands. The user keeps their logins. Nothing is emulated.
+
+---
+
+## See it
+
+**A real window, mid-task.** The agent opened two tabs; Edge filed them under a purple `nimblehand` group. Nothing about the rest of the window changes.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/miku1130/nimblehand/main/docs/images/browser-window.png" width="760" alt="Edge window with a nimblehand tab group holding two tabs">
+</p>
+
+**A native app, driven by structure.** The agent clicked `1 2 × 3 4 =` through the Windows accessibility tree — no coordinates, no screenshots in the loop — then read `408` back from the same tree.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/miku1130/nimblehand/main/docs/images/desktop-calculator.png" width="290" alt="Windows Calculator showing 12 × 34 = 408">
+</p>
+
+The commands that produced it:
+
+```console
+$ nimblehand browser open https://example.com --new-window
+已打开 [786166271] https://example.com
+$ nimblehand browser open https://developer.mozilla.org
+已打开 [786166272] https://developer.mozilla.org
+
+$ nimblehand desktop use "计算器"
+已选中：计算器（hwnd 2298416）
+$ nimblehand desktop snap
+计算器
+[@w24] Button "清除"
+[@w32] Button "乘以"
+[@w35] Button "等于"
+[@w38] Button "一"
+...
+$ nimblehand desktop click @w38   # 1
+已点击 @w38（Button "一"，方式 invoke）
+$ nimblehand desktop snap | grep 显示为
+        [@w12] Text "显示为 408"
+```
 
 ---
 
@@ -131,9 +177,15 @@ nimblehand browser tabs
 
 That single command starts the daemon, and the extension finds it within about a second — no token to copy, no address to type. Run `nimblehand doctor`; the extension line should read `connected`.
 
-**Pairing is automatic.** When the extension has no stored token, it asks the daemon for one on `http://127.0.0.1:47821/pair`. The daemon answers only when the request carries a browser-extension `Origin` — a header the browser sets and a web page cannot forge. Once paired, the token lives in `chrome.storage.local` and is reused forever.
+**Pairing is automatic.** When the extension has no stored token, it asks the daemon for one on `http://127.0.0.1:47821/pair`. Once paired, the token lives in `chrome.storage.local` and is reused forever.
 
-> Why not pin one extension ID? Chrome honors the `key` field in `manifest.json`, so an ID can be derived from it; Edge ignores `key` for unpacked extensions and derives the ID from the folder path instead. Pinning an ID would therefore break on Edge. The local-process boundary is unchanged either way — any program that can read `~/.nimblehand/token` already wins, and a hostile extension has far more power than this endpoint.
+The endpoint decides by *who can read the answer*, not by who sent the request:
+
+- A **web page** making a cross-origin request always carries an `Origin` header (an `http(s)://` one, or `null`). Carrying one gets it a `403`, so the token never reaches page JavaScript.
+- A page using `mode: 'no-cors'` can send the request, but the response is opaque — it cannot read the body.
+- An **extension** that declares `host_permissions` has CORS bypassed by Chromium entirely: its `fetch` carries no `Origin` and needs no CORS header. "No Origin **and** a readable JSON body" is therefore something only an extension can produce.
+
+> Why not pin one extension ID? An unpacked extension's ID is not stable: it can come from the manifest `key`, from the folder path, or change when the extension is reloaded. Pinning an ID breaks on exactly the machine where you least want it to. The process boundary is unchanged either way — anything that can read `~/.nimblehand/token` already wins, and a hostile extension has far more power than this endpoint.
 
 #### The consent prompt is handled for you
 
@@ -171,6 +223,8 @@ nimblehand browser click @e5
 nimblehand browser snap        # verify what changed
 ```
 
+Every tab the agent touches is pulled into a purple **`nimblehand` tab group**, so you can see at a glance which pages it is driving and which ones are yours. Tabs you already put in a group of your own are left exactly where they are — Nimblehand never rearranges your setup. Grouping is a visual label only; commands behave the same with or without it, and `browser tabs` marks members with `⟨nimblehand⟩`.
+
 Reading, filling, navigating:
 
 ```bash
@@ -205,7 +259,7 @@ Prefer `click @wN` and `set @wN`: they wait for the target to exist and work eve
 |---|---|
 | `tabs` | List tabs; `*` marks the working one |
 | `use <n\|id\|title>` | Switch the working tab |
-| `open <url>` | New tab, becomes active |
+| `open <url> [--new-window]` | New tab, becomes active; `--new-window` opens a separate window |
 | `close [n\|id]` | Close a tab |
 | `snap [-i] [--all] [--max N]` | Snapshot with refs |
 | `click <@eN>` | Click a ref (scrolls it into view first) |
@@ -269,6 +323,33 @@ flowchart LR
     G --> H[native window]
 ```
 
+One command, end to end. Note that the browser handshake happens once, when the daemon starts — not per command:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as Agent
+    participant C as CLI
+    participant D as Daemon
+    participant X as Extension
+    participant T as Real tab
+
+    Note over D,X: once, at daemon start
+    X->>D: discover /pair → token → attach
+    D-->>X: hello-ack
+
+    A->>C: nimblehand browser click @e5
+    C->>D: WebSocket + token
+    D->>X: CDP method (Input.dispatchMouseEvent)
+    X->>T: chrome.debugger.sendCommand
+    T-->>X: result
+    X-->>D: reply
+    D-->>C: reply
+    C-->>A: 已点击 @e5 · 0.2s
+
+    Note over C,D: one loopback round trip per command — the browser connection is already open
+```
+
 - The **daemon** is the only long-lived process and the only holder of a browser connection. Every CLI call is one loopback round trip.
 - The **extension** is a dumb tunnel: it forwards CDP methods and returns results. All logic lives in the CLI, so both channels behave identically.
 - The **desktop channel** runs a small PowerShell script against the .NET UI Automation assemblies that ship with Windows — no Python, no pip, no native module.
@@ -276,6 +357,8 @@ flowchart LR
 ### The two browser channels
 
 **Channel A — extension (recommended).** A thin Manifest V3 extension wraps `chrome.debugger` into a WebSocket tunnel. It needs no debug port, so Chromium never shows the remote-debugging prompt, and it survives restarts. Load it once; it pairs itself.
+
+It also owns tab grouping (`chrome.tabs.group`), which is why the `nimblehand` tab group needs this channel. With the debug port alone the agent still works — the tabs just are not labelled.
 
 **Channel B — debug port (fallback).** Already have a browser running with `--remote-debugging-port=9222`? Nimblehand finds it through `DevToolsActivePort` and uses it automatically. No configuration.
 
@@ -304,16 +387,19 @@ Then click **Reconnect** in the extension popup; it re-pairs itself.
 
 ## Performance
 
-Windows 11, Edge 157, i7, 14 tabs open:
+Windows 11, Edge 157, i7, 14 tabs open. Median of three runs, extension channel, daemon warm:
 
 | Action | Time |
 |---|---|
-| Browser command, warm daemon | **0.19 – 0.31 s** |
+| `browser tabs` | **0.13 s** |
+| `browser text` | 0.14 s |
+| `browser js` | 0.14 s |
+| `browser snap` | 0.19 s |
+| `browser shot` | 0.19 s |
 | Browser command, cold start | 1.6 – 4.8 s |
-| `browser snap` (3.9 KB, 26 elements) | 0.28 s |
-| `browser text` | 0.26 s |
-| `desktop windows` | 0.85 s |
-| `desktop snap` (Notepad, ~90 nodes) | 2.4 s |
+| `desktop windows` | 0.76 s |
+| `desktop click` | 0.81 s |
+| `desktop snap` (Calculator, ~50 nodes) | 0.87 s |
 | `desktop app` (launch + select) | 2.3 s |
 
 The gap between warm and cold is the browser handshake. Keeping the connection in the daemon is what removes it.
@@ -324,7 +410,7 @@ The gap between warm and cold is the browser handshake. Keeping the connection i
 
 - The daemon binds `127.0.0.1` only.
 - Every connection must present the token from `~/.nimblehand/token` (mode 0600, generated on first run).
-- WebSocket `Origin` must be a browser-extension origin; ordinary web pages are rejected.
+- Every WebSocket upgrade must carry the token, and any request with a web-page `Origin` is rejected — a hostile site cannot even open the socket.
 - The extension requests `debugger` + `<all_urls>` because that is what driving an arbitrary tab requires. It is inert until you connect it.
 - Nothing leaves the machine. There is no telemetry, no cloud, no account.
 
@@ -345,6 +431,8 @@ An agent with these commands can act as you in any logged-in site. Treat the tok
 **`unknown-op` after upgrading** — the daemon is running old code. It restarts automatically on the next command; if not, `nimblehand stop`.
 
 **A control has no tree** — canvas apps and some Electron shells expose nothing. Use `desktop shot` and coordinates.
+
+**`ref-stale` on desktop** — the window's layout shifted since your snapshot. Every `@wN` is verified against its role and name before it is acted on, so a moved control fails loudly instead of clicking the wrong thing. Re-run `desktop snap`.
 
 ---
 

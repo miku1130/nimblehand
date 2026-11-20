@@ -162,8 +162,8 @@ class DirectUpstream {
     return this.raw(method, params, this.sessionId);
   }
 
-  async open(url) {
-    const { targetId } = await this.raw('Target.createTarget', { url });
+  async open(url, { newWindow = false } = {}) {
+    const { targetId } = await this.raw('Target.createTarget', { url, newWindow: Boolean(newWindow) });
     await this.attach(targetId);
     return { id: targetId, title: '', url };
   }
@@ -293,7 +293,7 @@ class BrowserRouter {
         await ch.attach(msg.tabId);
         return { ok: true };
       case 'open': {
-        const tab = await ch.open(msg.url);
+        const tab = await ch.open(msg.url, { newWindow: msg.newWindow });
         return { ok: true, tab };
       }
       case 'close':
@@ -360,8 +360,8 @@ class DaemonChannel {
     return res.result;
   }
 
-  async open(url) {
-    const res = await this._call({ op: 'open', url });
+  async open(url, { newWindow = false } = {}) {
+    const res = await this._call({ op: 'open', url, newWindow });
     this.tabId = res.tab.id;
     return res.tab;
   }
@@ -369,6 +369,21 @@ class DaemonChannel {
   async closeTab(tabId) {
     await this._call({ op: 'close', tabId });
     if (this.tabId === tabId) this.tabId = null;
+  }
+
+  /**
+   * 把标签页收进「nimblehand」标签组，让用户一眼看出哪些页面正被代理占用。
+   *
+   * 这是扩展独有的能力（chrome.tabs.group），调试端口通道没有对应命令，
+   * 所以永远不抛错：它只是视觉标注，失败不该连累命令本身。
+   */
+  async group(tabId) {
+    try {
+      const res = await this._call({ op: 'group', tabId });
+      return { grouped: res.grouped === true, groupId: res.groupId, reason: res.reason };
+    } catch (err) {
+      return { grouped: false, reason: err.message };
+    }
   }
 
   close() {

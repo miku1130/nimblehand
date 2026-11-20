@@ -17,6 +17,12 @@ const PORT_SCAN = 24;
 const RECONNECT_MIN_MS = 1000;
 const RECONNECT_MAX_MS = 30000;
 
+// 代理专用的标签组：一眼就能看出哪些页面正被 AI 占用
+const GROUP_TITLE = 'nimblehand';
+const GROUP_COLOR = 'purple';
+// chrome.tabGroups.TAB_GROUP_ID_NONE，写成字面量以免依赖常量表
+const NO_GROUP = -1;
+
 let socket = null;
 let state = 'idle';
 let retryDelay = RECONNECT_MIN_MS;
@@ -181,11 +187,23 @@ async function dispatch(msg) {
   switch (msg.op) {
     case 'tabs': {
       const tabs = await chrome.tabs.query({});
-      return { ok: true, tabs: tabs.map(tabInfo) };
+      // 顺带带上分组标题，CLI 才能标出哪些标签属于本工具
+      const titles = await groupTitles(tabs);
+      return { ok: true, tabs: tabs.map((tab) => tabInfo(tab, titles)) };
+    }
+
+    case 'group': {
+      return ensureGroup(msg.tabId);
     }
 
     case 'open': {
-      const tab = await chrome.tabs.create({ url: msg.url });
+      let tab;
+      if (msg.newWindow) {
+        // 独立窗口跑任务：用户的当前窗口布局完全不受影响
+        tab = await chrome.windows.create({ url: msg.url, focused: true }).then((w) => w.tabs[0]);
+      } else {
+        tab = await chrome.tabs.create({ url: msg.url });
+      }
       await ensureAttached(tab.id);
       return { ok: true, tab: tabInfo(tab) };
     }
@@ -221,15 +239,94 @@ async function dispatch(msg) {
   }
 }
 
-function tabInfo(tab) {
+function tabInfo(tab, groupTitlesByTab) {
+  const groupId = typeof tab.groupId === 'number' ? tab.groupId : NO_GROUP;
   return {
     id: tab.id,
     title: tab.title || '',
     url: tab.url || tab.pendingUrl || '',
     active: Boolean(tab.active),
     windowId: tab.windowId,
-    pinned: Boolean(tab.pinned)
+    pinned: Boolean(tab.pinned),
+    grouped: groupId !== NO_GROUP,
+    group: groupTitlesByTab ? groupTitlesByTab.get(tab.id) || '' : ''
   };
+}
+
+/** 每个标签所属分组的标题（只有已分组的标签才查一次） */
+async function groupTitles(tabs) {
+  const cache = new Map();
+  const byTab = new Map();
+  for (const tab of tabs) {
+    const groupId = typeof tab.groupId === 'number' ? tab.groupId : NO_GROUP;
+    if (groupId === NO_GROUP) continue;
+    if (!cache.has(groupId)) {
+      const group = await chrome.tabGroups.get(groupId).catch(() => null);
+      cache.set(groupId, group ? group.title || '' : '');
+    }
+    byTab.set(tab.id, cache.get(groupId));
+  }
+  return byTab;
+}
+
+/**
+ * 把标签页收进代理专属标签组。
+ *
+ * 两条原则：
+ *   1. 绝不拆散用户自己建的分组——已在别人的组里就原样不动，只回报原因。
+ *   2. 同一个窗口复用同一个组，不每来一个标签就新建一个。
+ */
+async function ensureGroup(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  const current = typeof tab.groupId === 'number' ? tab.groupId : NO_GROUP;
+
+  if (current !== NO_GROUP) {
+    const group = await chrome.tabGroups.get(current).catch(() => null);
+    if (group && group.title === GROUP_TITLE) {
+      return { ok: true, grouped: true, groupId: current, reused: true };
+    }
+    // 用户自己的分组：保持原样
+    return {
+      ok: true,
+      grouped: false,
+      reason: 'in-user-group',
+      groupId: current,
+      title: group ? group.title || '' : ''
+    };
+  }
+
+  // 每个窗口一个组，按窗口号记住：跨窗口复用同一个组会把标签拖到别的窗口去
+  const groupId = await groupForWindow(tab.windowId);
+  if (groupId !== null) {
+    await chrome.tabs.group({ tabIds: [tabId], groupId });
+    return { ok: true, grouped: true, groupId, reused: true };
+  }
+
+  const created = await chrome.tabs.group({ tabIds: [tabId] });
+  await chrome.tabGroups.update(created, {
+    title: GROUP_TITLE,
+    color: GROUP_COLOR,
+    collapsed: false
+  });
+  await rememberGroup(tab.windowId, created);
+  return { ok: true, grouped: true, groupId: created, created: true };
+}
+
+/** 取本窗口已存在的本工具分组；组已关闭则返回 null */
+async function groupForWindow(windowId) {
+  const stored = await chrome.storage.local.get(['groupIds']);
+  const saved = (stored.groupIds || {})[windowId];
+  if (saved === undefined) return null;
+  const group = await chrome.tabGroups.get(saved).catch(() => null);
+  if (!group || group.windowId !== windowId) return null;
+  return saved;
+}
+
+async function rememberGroup(windowId, groupId) {
+  const stored = await chrome.storage.local.get(['groupIds']);
+  const map = stored.groupIds || {};
+  map[windowId] = groupId;
+  await chrome.storage.local.set({ groupIds: map });
 }
 
 async function ensureAttached(tabId) {

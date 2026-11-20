@@ -23,10 +23,13 @@ Do **not** open a headless browser for a site the user is signed into. That is t
 ```bash
 nimblehand browser tabs            # * marks the tab you are working on
 nimblehand browser use 2           # or: use "订单"  (title substring works)
+nimblehand browser open https://example.com --new-window   # separate window for a fresh task
 nimblehand browser snap            # interactive elements with @eN refs
 nimblehand browser click @e12
 nimblehand browser snap            # verify what changed
 ```
+
+Tabs you touch are moved into a purple `nimblehand` tab group, so the user can see what is yours. Tabs the user already grouped are left alone.
 
 That is the entire loop: **act, snapshot, verify**. Never click twice without a fresh snapshot.
 
@@ -69,6 +72,8 @@ nimblehand desktop shot ./win.png  # when the tree is empty or layout matters
 
 Native apps expose their controls through UI Automation. Prefer `click @wN` and `set @wN` — they wait for the target to exist and work even when the window is behind another. Use `shot` + real coordinates only for canvas apps and anything that reports no tree.
 
+`desktop use <n>` refers to the numbering from the last `desktop windows`; window order shifts, so re-run `windows` if refs stop matching. A `ref-stale` error means the layout moved — snap again rather than retrying the same ref.
+
 ## Refs are cheap, snapshots are cheap
 
 A snapshot is a few KB. A wrong click costs a lot more. **Snapshot before acting, snapshot after acting.** If a ref is rejected as stale, the page navigated or the window was rebuilt — snap again rather than guessing.
@@ -82,6 +87,7 @@ Refs (`@eN`, `@wN`) survive scrolling; they bind to the element, not to coordina
 3. **Ask before irreversible actions** — submitting an order, deleting data, sending mail, changing production settings.
 4. **Do not screenshot when a tree fits.** Images cost far more tokens than text and cannot be acted on precisely.
 5. **Text stays text.** When extracting data, pipe through `--json` or filter in the shell (`| grep`), not by reading a whole page into context.
+6. **Leave the tab group alone.** Tabs you work on are placed in a `nimblehand` tab group so the user can see what you are touching. Do not ungroup them, rename the group, or drag other tabs into it — it is the user's window, not yours.
 
 ## When something is broken
 

@@ -108,9 +108,18 @@ function truncate(text, limit) {
   return flat.length > limit ? flat.slice(0, limit - 1) + '…' : flat;
 }
 
-async function cmdWindows(ctx) {
+async function listWindows() {
   const res = await runPs({ action: 'windows' });
-  const windows = (res.windows || []).filter((w) => w.title && !w.offscreen);
+  return (res.windows || []).filter((w) => w.title && !w.offscreen);
+}
+
+async function cmdWindows(ctx) {
+  const windows = await listWindows();
+
+  // 把这次列出的顺序记下来：窗口枚举按 z-order 走，随时会变；
+  // 不记的话「windows 里看到 3 号是 Edge，use 3 却是别的窗口」。
+  ctx.state.windows = windows.map((w) => ({ hwnd: w.hwnd, title: w.title }));
+  writeState(ctx.state);
 
   if (ctx.flags.json) {
     process.stdout.write(JSON.stringify(windows, null, 2) + '\n');
@@ -130,17 +139,26 @@ async function cmdWindows(ctx) {
 async function cmdUse(ctx) {
   const wanted = ctx.args[0];
   if (!wanted) throw new Error('用法：nimblehand desktop use <序号|标题关键词>');
-  const res = await runPs({ action: 'windows' });
-  const windows = (res.windows || []).filter((w) => w.title && !w.offscreen);
+
+  const saved = Array.isArray(ctx.state.windows) ? ctx.state.windows : [];
+  const fresh = await listWindows();
+  const alive = new Set(fresh.map((w) => w.hwnd));
 
   let picked = null;
   if (/^\d+$/.test(wanted)) {
     const index = Number(wanted) - 1;
-    if (index >= 0 && index < windows.length) picked = windows[index];
+    const fromSaved = saved[index];
+    // 优先按上次列出的顺序取，序号才对得上用户屏幕上看到的那一份
+    if (fromSaved && alive.has(fromSaved.hwnd)) {
+      picked = fresh.find((w) => w.hwnd === fromSaved.hwnd);
+    } else if (fromSaved && !alive.has(fromSaved.hwnd)) {
+      throw new Error(`[${wanted}]「${fromSaved.title}」已关闭，重新运行 nimblehand desktop windows`);
+    }
+    if (!picked && index >= 0 && index < fresh.length) picked = fresh[index];
   }
   if (!picked) {
     const needle = String(wanted).toLowerCase();
-    picked = windows.find((w) => w.title.toLowerCase().includes(needle));
+    picked = fresh.find((w) => w.title.toLowerCase().includes(needle));
   }
   if (!picked) throw new Error(`找不到窗口：${wanted}`);
 
@@ -163,9 +181,15 @@ async function cmdSnap(ctx) {
   const lines = [];
 
   for (const node of nodes) {
-    // 纯容器且无名的情况已在 PowerShell 侧过滤，这里补一层空文本兜底
+    // 纯容器且无名的情况已在 PowerShell 侧过滤，这里补一层空文本兜底。
+    // fullName 用于路径失效后按身份重新定位，所以不截断。
     const ref = `w${Object.keys(refs).length + 1}`;
-    refs[ref] = { path: node.path, role: node.role, name: truncate(node.name, 60) };
+    refs[ref] = {
+      path: node.path,
+      role: node.role,
+      name: truncate(node.name, 60),
+      fullName: node.name
+    };
 
     const parts = [`[@${ref}]`, node.role];
     if (node.name) parts.push(`"${truncate(node.name, 60)}"`);
@@ -198,7 +222,13 @@ async function cmdClick(ctx) {
   if (!ref) throw new Error('用法：nimblehand desktop click @wN');
   const win = requireWindow(ctx.state);
   const target = requireRef(ctx.state, ref);
-  const res = await runPs({ action: 'click', hwnd: win.hwnd, path: target.path });
+  const res = await runPs({
+    action: 'click',
+    hwnd: win.hwnd,
+    path: target.path,
+    role: target.role,
+    name: target.fullName
+  });
   process.stdout.write(`已点击 ${ref}（${target.role}${target.name ? ` "${target.name}"` : ''}，方式 ${res.via}）\n`);
 }
 
@@ -208,7 +238,14 @@ async function cmdSet(ctx) {
   if (!ref) throw new Error('用法：nimblehand desktop set @wN "文本"');
   const win = requireWindow(ctx.state);
   const target = requireRef(ctx.state, ref);
-  const res = await runPs({ action: 'set', hwnd: win.hwnd, path: target.path, text });
+  const res = await runPs({
+    action: 'set',
+    hwnd: win.hwnd,
+    path: target.path,
+    role: target.role,
+    name: target.fullName,
+    text
+  });
   process.stdout.write(`已写入 ${ref}（方式 ${res.via}）\n`);
 }
 
