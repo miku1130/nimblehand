@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Nimblehand Bridge",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Lets a local AI agent drive this real browser over a loopback daemon — no debug port, no restart, no relaunch.",
   "minimum_chrome_version": "116",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5bCBCdiA8O402hhgInQcVTag/2xs/RBYt/VfgcctMV/Eu4OdeMXPTU41uOPmynF47DJjyEv4jeXTp4tYbu9LQDL2T3kgh4zpMxZLIi4xefqe8NifAtuaarh7BgEznLutok673DHc7UG/9o2Yj27s07lBoIkh0Bra72rTi+CqgVV+Z84dJpf8J/bdmfX0CzsSVxlb8OLJ4is8SwlzY3zWOYL5OscaLy7sKweDhj8mGKFPbvod9purLSN1gV+5kA6x9WWPg+hvuJC67eWDvRdxtSHOIAPxANeg3KcoOxfMitMC2TzD5ZH1MsBsm8w0JVByWX4FWn8qUb69EMQ21ncROQIDAQAB",
