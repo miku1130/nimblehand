@@ -96,6 +96,7 @@ nimblehand doctor
 ```
 
 - `browser` says no channel → run `nimblehand install` and connect the extension, or start the browser with `--remote-debugging-port=9222`.
+- The extension vanished from `edge://extensions` → it was loaded from a path that no longer exists (npm update, temp cleanup). The stable copy lives in `~/.nimblehand/extension`; reload that folder once. Never load it from the npm module directory or a temp folder.
 - `--via ext` / `--via cdp` forces one channel when both exist and disagree.
 - Desktop commands silently doing nothing → the window may be elevated. An unelevated process cannot drive an elevated one; that is a Windows boundary, not a bug.
 

@@ -16,7 +16,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { rpc } = require('./client');
-const { extensionEverSeen } = require('./config');
+const { extensionEverSeen, paths } = require('./config');
 
 const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
 
@@ -33,6 +33,65 @@ function isListening(port) {
   } catch (_) {
     return false;
   }
+}
+
+/**
+ * 扩展是否还挂在浏览器里。
+ *
+ * 「扩展离线」有两种完全不同的成因，而处理方式相反：
+ *   - 服务工作线程被回收 → 几十毫秒后自己会醒，值得等
+ *   - 扩展被移除（用户卸载，或加载源目录被删）→ 永远等不到，必须让用户重建
+ *
+ * 浏览器把未打包扩展的位置记在 profile 的 Secure Preferences 里。只有记录中的
+ * 路径与我们安装的稳定目录一致，才算「还在」。读不到一律按 unknown 处理，
+ * 宁可多等一会儿，也不能误判成「没装」把用户引到错误的方向。
+ *
+ * 结果缓 5 秒：扩展离线时每条命令都会问一次，反复解析几 MB 的 JSON 没必要。
+ */
+const PRESENCE_TTL_MS = 5000;
+let presenceCache = { at: 0, value: 'unknown' };
+
+function profileDirs(root) {
+  const out = [];
+  try {
+    for (const name of fs.readdirSync(root)) {
+      if (name === 'Default' || name.startsWith('Profile ')) out.push(path.join(root, name));
+    }
+  } catch (_) { /* 浏览器没装或没跑过 */ }
+  return out;
+}
+
+function extensionPresentInBrowser() {
+  const now = Date.now();
+  if (now - presenceCache.at < PRESENCE_TTL_MS) return presenceCache.value;
+
+  const wantDir = path.resolve(paths.extDir).toLowerCase();
+  let readable = false;
+  let present = false;
+
+  for (const profile of BROWSER_PROFILES) {
+    for (const dir of profileDirs(profile.dir)) {
+      for (const name of ['Secure Preferences', 'Preferences']) {
+        let prefs;
+        try {
+          prefs = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+        } catch (_) { continue; }
+        readable = true;
+        const settings = (prefs.extensions && prefs.extensions.settings) || {};
+        for (const entry of Object.values(settings)) {
+          if (!entry || entry.location !== 4 || !entry.path) continue;
+          if (path.resolve(entry.path).toLowerCase() === wantDir) { present = true; break; }
+        }
+        if (present) break;
+      }
+      if (present) break;
+    }
+    if (present) break;
+  }
+
+  const value = present ? 'present' : readable ? 'missing' : 'unknown';
+  presenceCache = { at: now, value };
+  return value;
 }
 
 /** 浏览器启动时把调试端口写进 DevToolsActivePort，比猜端口可靠 */
@@ -187,6 +246,23 @@ class DirectUpstream {
  * 为什么要并发：Edge 只在握手挂起时才把气泡画出来，
  * 串行「先超时再点」永远晚一步。
  */
+/**
+ * 连接建立之后继续盯一会儿气泡。
+ *
+ * Edge 的气泡不保证在握手期间画出来：连接已经通了、命令开始跑了，气泡才晚一步
+ * 出现是常态。只在「挂起期间」盯，就会漏掉这种迟到的情况——用户看到的是
+ * 「弹窗在那儿，工具却不管」，而命令其实已经走通了。
+ */
+function watchConsentAfterConnect({ durationMs = 6000, intervalMs = 800 } = {}) {
+  const startedAt = Date.now();
+  const timer = setInterval(() => {
+    if (Date.now() - startedAt > durationMs) { clearInterval(timer); return; }
+    handleConsentDialog({ click: true }).catch(() => { /* 扫描失败不影响主流程 */ });
+  }, intervalMs);
+  timer.unref();
+  return { stop() { clearInterval(timer); } };
+}
+
 function clickConsentWhilePending({ intervalMs = 250, maxMs = 12000 } = {}) {
   let stopped = false;
   const startedAt = Date.now();
@@ -272,6 +348,8 @@ class BrowserRouter {
         this.direct = new DirectUpstream(ws, debug);
         this.directInfo = debug;
         if (clicker) clicker.stop();
+        // 连接通了也要继续盯着：气泡经常比握手晚一步出现
+        if (autoClick) watchConsentAfterConnect();
         return this.direct;
       } catch (err) {
         lastError = err;
@@ -360,8 +438,8 @@ class BrowserRouter {
       return { connected: true, mode: 'extension', extension: true, info };
     }
 
-    // 装过扩展但还没连上、手上又没有活连接：报“待重连”，让 CLI 等一会儿，
-    // 而不是新建一条调试端口连接触发授权弹窗
+    // 装过扩展但还没连上：报「待重连」，让 CLI 先等，而不是新建一条调试端口
+    // 连接触发授权弹窗。等不到时再自动把扩展装回去，然后接着等。
     if (!live && extensionEverSeen()) {
       return { connected: false, mode: 'extension-pending', extension: false, waiting: true, info };
     }
@@ -386,9 +464,64 @@ class DaemonChannel {
   }
 
   async _call(payload) {
-    const res = await rpc(this.ws, payload);
+    let res;
+    try {
+      res = await rpc(this.ws, payload);
+    } catch (err) {
+      // 回环连接本身断了（守护进程重启/退出）：重连一次再试，别让一次抖动变成失败
+      if (payload.op === 'attach' || payload.op === 'close') throw err;
+      await this._reconnect();
+      res = await rpc(this.ws, payload);
+    }
+
+    // extension-not-connected 意味着命令根本没送到浏览器，重发不会重复执行，
+    // 所以可以安全地等一次重连后再试。extension-timeout 则可能已经执行过，
+    // 绝不能重发。
+    if (!res.ok && res.error === 'extension-not-connected') {
+      const waited = await this._waitExtension();
+      if (waited) res = await rpc(this.ws, payload);
+    }
+
     if (!res.ok) throw new Error(res.error || 'browser-op-failed');
     return res;
+  }
+
+  async _reconnect() {
+    const { connect } = require('./client');
+    try { this.ws.close(); } catch (_) { /* 已断开 */ }
+    this.ws = await connect();
+  }
+
+  /**
+   * 等扩展自己回来；等不到就尝试把它装回去，再等一次。
+   *
+   * 不靠「浏览器记录里有没有它」来判断——Edge 不会立刻把未打包扩展写进
+   * Secure Preferences，那份记录在刚安装/刚卸载后的一段时间内都是旧值，
+   * 据此判断只会误报。改为行为驱动：先等，等不到就修，修完再等。
+   * Extensions.loadUnpacked 对已装好的扩展是幂等的，重复调用不会出事。
+   */
+  async _waitExtension() {
+    if (await this._pollExtension(20)) return true;
+
+    const res = await rpc(this.ws, { op: 'repair-extension' }).catch(() => null);
+    if (!res || !res.ok) return false;
+
+    return this._pollExtension(20);
+  }
+
+  async _pollExtension(tries) {
+    for (let i = 0; i < tries; i += 1) {
+      await sleep(300);
+      let hello;
+      try {
+        hello = await rpc(this.ws, { op: 'hello' });
+      } catch (_) {
+        try { await this._reconnect(); } catch (_) { return false; }
+        continue;
+      }
+      if (hello.browser && hello.browser.connected) return true;
+    }
+    return false;
   }
 
   async tabs() {
@@ -471,6 +604,33 @@ async function waitForExtension(ws, via) {
   return null;
 }
 
+/**
+ * 把被浏览器移除的扩展自动装回去。
+ *
+ * 浏览器提供 Extensions.loadUnpacked 这个 CDP 命令，效果等同于在
+ * edge://extensions 里点「加载解压缩的扩展」。它必须在浏览器级连接上执行，
+ * 不能走标签页会话。整条路径只在扩展确实不在浏览器记录里时才会走到，
+ * 所以不会有「悄悄换了通道」的问题——装回来之后照旧只走扩展。
+ *
+ * 失败一律返回 false：修复是锦上添花，绝不能因为它把原本清晰的报错盖掉。
+ */
+async function repairExtension(ws) {
+  try {
+    const { installExtension } = require('./install');
+    installExtension();       // 保证稳定目录里的文件是最新的一份
+  } catch (_) { /* 复制失败时用现有文件，仍值得一试 */ }
+
+  try {
+    process.stderr.write('扩展不在浏览器里，正在自动恢复…\n');
+    const res = await rpc(ws, { op: 'repair-extension' });
+    if (!res.ok) return false;
+    presenceCache = { at: 0, value: 'unknown' };
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 async function openChannel({ via } = {}) {
   const { connect } = require('./client');
   let ws;
@@ -482,14 +642,37 @@ async function openChannel({ via } = {}) {
 
   let hello = await rpc(ws, { op: 'hello', via });
 
-  // 只有守护进程明确说「装过扩展、正在等重连」才等；其它情况立即报错
-  if (!hello.browser || hello.browser.mode === 'extension-pending') {
-    const waited = await waitForExtension(ws, via);
+  // 扩展不在线：先等它自己回来，等不到就把它装回去再等一次。
+  // 只在这条「扩展优先」的路径上重试，绝不在中途换成调试端口。
+  const needsExt = via !== 'cdp' && (!hello.browser || !hello.browser.connected);
+  if (needsExt) {
+    let waited = await waitForExtension(ws, via);
+    if (!waited) {
+      const res = await rpc(ws, { op: 'repair-extension' }).catch(() => null);
+      if (res && res.ok) waited = await waitForExtension(ws, via);
+    }
     if (waited) hello = waited;
+    else hello = await rpc(ws, { op: 'hello', via });
   }
 
   if (!hello.ok || !hello.browser || !hello.browser.connected) {
     try { ws.close(); } catch (_) { /* 忽略 */ }
+
+    // 等到最后仍没有扩展：已经自动装过一次还是没起来，说明是权限或人工确认
+    // 卡住了（例如浏览器要求重新确认扩展权限）。这时候给出具体动作，
+    // 而不是含糊地报「未连接」。
+    if (via !== 'cdp') {
+      throw new Error([
+        '浏览器扩展没有连上（已自动重装过一次仍未恢复）。',
+        '按顺序检查：',
+        `  1) 打开 edge://extensions，看 nimblehand 是否在列表里`,
+        `  2) 不在就点「加载解压缩的扩展」，选目录：${paths.extDir}`,
+        '  3) 在列表里但显示「已停用 / 需要重新启用」→ 打开它的开关',
+        '  4) 点扩展图标确认状态是「已连接」，再重跑这条命令',
+        '  排查信息：nimblehand doctor'
+      ].join('\n'));
+    }
+
     throw new Error([
       '没有可用的浏览器通道。二选一：',
       '  1) 安装扩展后点「连接」（推荐，无需调试端口）：nimblehand install',
@@ -507,6 +690,7 @@ module.exports = {
   BrowserRouter,
   DirectUpstream,
   findDebugPort,
+  extensionPresentInBrowser,
   openWebSocket,
   BROWSER_PROFILES
 };

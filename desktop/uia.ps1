@@ -464,12 +464,27 @@ try {
         return ($ctx -match '远程调试|remote debugging|Remote debugging|Remote Debugging')
       }
 
-      $browsers = @('Chrome_WidgetWin_1')
-      foreach ($w in $AE::RootElement.FindAll(
+      # 按进程名判断而不是按窗口 class：Chromium 的授权气泡是独立顶层窗口，
+      # class 可能是 Chrome_WidgetWin_0 / _1 / _13 等，写死白名单会漏掉气泡本身，
+      # 于是「弹窗明明在，就是不自动点」。进程名才是稳定的归属依据。
+      $isBrowserPid = {
+        param($procId)
+        try {
+          $p = Get-Process -Id $procId -ErrorAction Stop
+          return ($p.ProcessName -eq 'msedge' -or $p.ProcessName -eq 'chrome' -or
+                  $p.ProcessName -eq 'chromium' -or $p.ProcessName -eq 'brave')
+        } catch { return $false }
+      }
+
+      # 先扫浏览器主窗口，再兜底扫所有窗口：气泡若挂在独立窗口上，也能被找到。
+      # 不过滤 IsOffscreen：气泡在 UIA 里偶尔会被标成不可见，滤掉就等于永远等不到
+      $windows = @($AE::RootElement.FindAll(
         [System.Windows.Automation.TreeScope]::Children,
-        [System.Windows.Automation.Condition]::TrueCondition)) {
-        if ($browsers -notcontains $w.Current.ClassName) { continue }
-        foreach ($btn in (Get-Buttons $w 10)) {
+        [System.Windows.Automation.Condition]::TrueCondition))
+
+      foreach ($w in $windows) {
+        if (-not (& $isBrowserPid $w.Current.ProcessId)) { continue }
+        foreach ($btn in (Get-Buttons $w 12)) {
           if (Test-ConsentButton $btn) { $script:hit = $btn; break }
         }
         if ($script:hit -ne $null) { break }

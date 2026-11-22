@@ -7,6 +7,15 @@ const crypto = require('crypto');
 
 const HOME = path.join(os.homedir(), '.nimblehand');
 
+// 浏览器加载的是「解压缩的扩展」，它会记住源目录。源目录一旦被删（项目被挪走、
+// npm 包被覆盖、临时目录被清理、甚至终端被重装），浏览器下次启动就会静默把扩展
+// 移除——用户看到的现象就是「扩展总是自己没了」。所以扩展必须从一个稳定目录加载。
+//
+// 刻意用主目录而不是 %LOCALAPPDATA%：在打包/沙箱化的终端里，LOCALAPPDATA 会被
+// 重定向到该应用的私有缓存（例如 ...\AppData\Local\Packages\<App>_xxx\LocalCache\...），
+// 浏览器进程根本看不见那个路径，加载会直接报 File path cannot be resolved。
+const EXT_DIR = path.join(HOME, 'extension');
+
 const paths = {
   home: HOME,
   token: path.join(HOME, 'token'),
@@ -14,7 +23,9 @@ const paths = {
   daemon: path.join(HOME, 'daemon.json'),
   log: path.join(HOME, 'daemon.log'),
   // 扩展成功连上过就留下这个标记，用来区分「扩展稍后会重连」和「根本没装扩展」
-  extMarker: path.join(HOME, 'extension.seen')
+  extMarker: path.join(HOME, 'extension.seen'),
+  // 稳定的扩展加载目录（不随项目或临时文件变化）
+  extDir: EXT_DIR
 };
 
 function ensureHome() {
@@ -88,3 +99,4 @@ module.exports = {
   nextGeneration,
   extensionEverSeen
 };
+

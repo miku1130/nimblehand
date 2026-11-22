@@ -131,8 +131,8 @@ Install and configure Nimblehand for me.
 4. nimblehand doctor
 
 The only step I have to do myself is loading the browser extension:
-edge://extensions → turn on Developer mode → Load unpacked → select the
-`extension` folder inside the global npm module (find it with `npm root -g`).
+edge://extensions → turn on Developer mode → Load unpacked → select
+`%USERPROFILE%\.nimblehand\extension` (npm install puts a stable copy there).
 
 Do everything else yourself. Verify with `nimblehand doctor`, fix what you
 can on your own, and tell me exactly which steps are left for me. When it
@@ -159,14 +159,16 @@ Browsers deliberately forbid programs from installing extensions on their behalf
 1. Open `edge://extensions` (Chrome: `chrome://extensions`).
 2. Turn on **Developer mode**.
 3. Click **Load unpacked**.
-4. Select the `extension` folder. Find it with:
+4. Select this folder:
 
-   ```powershell
-   npm root -g
+   ```
+   %USERPROFILE%\.nimblehand\extension
    ```
 
-   The folder is `<that path>\nimblehand\extension` — for example
-   `C:\Users\you\AppData\Roaming\npm\node_modules\nimblehand\extension`.
+   `nimblehand install` keeps a copy there on purpose. Browsers remember the
+   *path* of an unpacked extension and silently remove it if that path ever
+   disappears — loading straight from the npm module means the next
+   `npm update`, or any cleanup of a temp folder, uninstalls it for you.
 5. Done. **Do not configure anything.** The popup shows `waiting for daemon`; that is expected.
 
 #### 3. Start the daemon

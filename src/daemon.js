@@ -45,7 +45,18 @@ function forwardToExtension(conn, msg) {
   const fwdId = `f${forwarded}`;
   extConn._pending = extConn._pending || {};
   extConn._pending[fwdId] = { cli: conn, cliId: msg.id };
-  extConn.send(JSON.stringify({ ...msg, id: fwdId }));
+
+  // 发送本身失败 = 命令一个字节都没出去，可以安全地让 CLI 重试；
+  // 这和「发出去了但没等到回执」是两种不同的事，不能混成 extension-timeout。
+  try {
+    extConn.send(JSON.stringify({ ...msg, id: fwdId }));
+  } catch (_) {
+    delete extConn._pending[fwdId];
+    if (!conn.closed) {
+      conn.send(JSON.stringify({ id: msg.id, ok: false, error: 'extension-not-connected' }));
+    }
+    return;
+  }
 
   // 防止扩展端无响应把 CLI 挂死
   const timer = setTimeout(() => {
@@ -79,6 +90,23 @@ async function handleCli(conn, msg) {
     return;
   }
 
+  // 扩展被浏览器移除后的自动恢复：复用守护进程手里已有的调试连接，
+  // 避免为了修复再新建一条（那会多弹一次授权）。
+  if (msg.op === 'repair-extension') {
+    if (extConn && !extConn.closed) {
+      conn.send(JSON.stringify({ id: msg.id, ok: true, already: true }));
+      return;
+    }
+    try {
+      const upstream = await router.getDirect();
+      await upstream.raw('Extensions.loadUnpacked', { path: paths.extDir });
+      conn.send(JSON.stringify({ id: msg.id, ok: true }));
+    } catch (err) {
+      conn.send(JSON.stringify({ id: msg.id, ok: false, error: err.message }));
+    }
+    return;
+  }
+
   // 标签组只存在于扩展 API 里，调试端口协议没有对应命令：
   // 无论当前页面走哪条通道，标注都只能经扩展完成。
   if (msg.op === 'group') {
@@ -97,9 +125,11 @@ async function handleCli(conn, msg) {
     return;
   }
 
-  // 装过扩展就不许偷偷「新建」调试端口连接：那条路每连一次都会弹
-  // 「是否允许远程调试?」。已有活连接则照用，复用不会再弹。
-  if (!extLive && router.prefer !== 'cdp' && !router.hasLiveDirect() && extensionEverSeen()) {
+  // 装过扩展就不许偷偷换通道：调试端口这条路上每建一次连接都会弹
+  // 「是否允许远程调试?」，而且它连的可能是另一个浏览器实例。
+  // 注意这里连「已有一条活的调试连接」也不再复用——那同样是悄悄换了通道，
+  // 用户看到的仍是「扩展明明装过，怎么跑到别的地方去了」。
+  if (!extLive && router.prefer !== 'cdp' && extensionEverSeen()) {
     conn.send(JSON.stringify({ id: msg.id, ok: false, error: 'extension-not-connected' }));
     return;
   }
@@ -126,6 +156,23 @@ function onConnection(conn) {
     if (conn === extConn) {
       extConn = null;
       log('extension disconnected');
+
+      // 断线时把还在等回执的请求立刻回掉。否则 CLI 只能干等到 35 秒的
+      // rpc 超时，用户看到的就是「卡很久然后失败」，也拿不到可重试的信号。
+      // 这些请求是否已被执行无法确定，所以统一回 extension-timeout，
+      // 由 CLI 决定不重发有副作用的命令。
+      const pending = conn._pending || {};
+      conn._pending = {};
+      for (const [fwdId, entry] of Object.entries(pending)) {
+        if (entry.cli && !entry.cli.closed) {
+          entry.cli.send(JSON.stringify({
+            id: entry.cliId,
+            ok: false,
+            error: 'extension-timeout'
+          }));
+        }
+        delete pending[fwdId];
+      }
     }
   });
 

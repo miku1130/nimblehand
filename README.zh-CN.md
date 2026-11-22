@@ -132,7 +132,7 @@ $ nimblehand desktop snap | grep 显示为
 
 唯一需要我本人做的是在浏览器加载扩展：
 edge://extensions → 打开开发人员模式 → 加载解压缩的扩展 →
-选中全局 npm 模块里的 `extension` 目录（用 `npm root -g` 找到它）。
+选中 `%USERPROFILE%\.nimblehand\extension`（npm 安装时已在那里放了稳定副本）。
 
 其余步骤你自己完成。用 `nimblehand doctor` 验证，能自己解决的问题
 自己解决，然后明确告诉我还剩哪几步需要我做。跑通之后，告诉我有
@@ -159,14 +159,15 @@ nimblehand install
 1. 打开 `edge://extensions`（Chrome 用 `chrome://extensions`）。
 2. 打开**开发人员模式**。
 3. 点**加载解压缩的扩展**。
-4. 选中 `extension` 目录。先用下面的命令找到全局模块路径：
+4. 选中这个目录：
 
-   ```powershell
-   npm root -g
+   ```
+   %USERPROFILE%\.nimblehand\extension
    ```
 
-   目录就是 `<该路径>\nimblehand\extension`，例如
-   `C:\Users\you\AppData\Roaming\npm\node_modules\nimblehand\extension`。
+   `nimblehand install` 会特意在这里留一份副本。浏览器会记住未打包扩展的
+   **路径**，路径一旦消失就静默把它移除——直接从 npm 模块目录加载的话，
+   下一次 `npm update` 或任何临时目录清理都会替你「卸载」扩展。
 5. 到此为止，**不用填任何东西**。弹窗显示 `waiting for daemon` 是正常的。
 
 #### 3. 启动守护进程

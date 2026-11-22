@@ -73,9 +73,19 @@ async function run() {
 
   if (daemon.ok) {
     const ext = daemon.ext || {};
-    line(ext.connected === true,
-      '浏览器扩展',
-      ext.connected ? `${ext.info.browser || 'connected'} · ${ext.info.version || ''}`.trim() : '未连接，见 nimblehand install');
+    if (ext.connected) {
+      line(true, '浏览器扩展', `${ext.info.browser || 'connected'} · ${ext.info.version || ''}`.trim());
+    } else {
+      // 不在线时不要只说「未连接」：浏览器记录里已经没有它，说明要重新加载；
+      // 记录里有它，则多半只是服务工作线程睡着了。两者动作完全不同。
+      const { extensionPresentInBrowser } = require('./cdp');
+      const presence = extensionPresentInBrowser();
+      if (presence === 'missing') {
+        line(false, '浏览器扩展', `不在浏览器列表里（重跑任意命令会自动装回）· ${paths.extDir}`);
+      } else {
+        line(false, '浏览器扩展', '已安装但当前离线 · 打开一次扩展图标即可重连');
+      }
+    }
   } else {
     line(false, '浏览器扩展', '守护进程不可用');
   }
