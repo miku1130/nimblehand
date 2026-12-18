@@ -1,6 +1,6 @@
 {
   "name": "nimblehand",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "description": "One skill, three channels: let AI agents drive the real browser and the Windows desktop without a virtual browser, a debug port, or a restart.",
   "bin": {
     "nimblehand": "bin/nimblehand.js"
@@ -37,7 +37,7 @@
     "win32"
   ],
   "author": "haozhe li",
-  "license": "MIT",
+  "license": "(MIT AND Apache-2.0)",
   "repository": {
     "type": "git",
     "url": "https://github.com/miku1130/nimblehand.git"

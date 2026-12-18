@@ -133,7 +133,7 @@ function Get-ElementByPathOrName($root, [string]$path, [string]$role, [string]$n
   throw 'ref-stale:控件已不在原位置，重新运行 desktop snap'
 }
 
-function Invoke-Element($el, $hwnd) {
+function Invoke-Element($el, $hwnd, [switch]$PatternOnly) {
   $pattern = $null
   if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
     $pattern.Invoke()
@@ -148,6 +148,10 @@ function Invoke-Element($el, $hwnd) {
   if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
     $pattern.Select()
     return 'select'
+  }
+
+  if ($PatternOnly) {
+    throw 'no-action-pattern: use desktop assist --ocr to select visible text'
   }
 
   # No action pattern: fall back to a real mouse click at the element centre.
@@ -282,6 +286,11 @@ try {
         hwnd = if ($request.hwnd) { [int64]$request.hwnd } else { 0 }
         title = $root.Current.Name
       }
+    }
+
+    'assist' {
+      . (Join-Path $PSScriptRoot 'assist.ps1')
+      $result = Invoke-Assist $request
     }
 
     'click' {

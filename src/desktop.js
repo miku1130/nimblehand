@@ -20,7 +20,7 @@ function runPs(payload) {
     const child = spawn(
       'powershell.exe',
       ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT],
-      { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
+      { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: payload.action !== 'assist' }
     );
 
     const outChunks = [];
@@ -33,7 +33,7 @@ function runPs(payload) {
       settled = true;
       try { child.kill(); } catch (_) { /* 已退出 */ }
       reject(new Error('PowerShell 执行超时'));
-    }, TIMEOUT_MS);
+    }, payload.action === 'assist' ? 60000 : TIMEOUT_MS);
     timer.unref();
 
     child.stdout.on('data', (chunk) => {
@@ -162,7 +162,7 @@ async function cmdUse(ctx) {
   }
   if (!picked) throw new Error(`找不到窗口：${wanted}`);
 
-  ctx.state.desktop = { hwnd: picked.hwnd, title: picked.title, generation: 0, refs: {} };
+  ctx.state.desktop = { hwnd: picked.hwnd, pid: picked.pid, title: picked.title, generation: 0, refs: {} };
   writeState(ctx.state);
   process.stdout.write(`已选中：${picked.title}（hwnd ${picked.hwnd}）\n`);
 }
@@ -200,6 +200,7 @@ async function cmdSnap(ctx) {
 
   ctx.state.desktop = {
     hwnd: win.hwnd,
+    pid: win.pid,
     title: win.title,
     generation: nextGeneration(ctx.state),
     refs
@@ -215,6 +216,32 @@ async function cmdSnap(ctx) {
     return;
   }
   process.stdout.write(`${win.title}\n${lines.join('\n')}\n`);
+}
+
+async function cmdAssist(ctx) {
+  const { flags, args } = ctx;
+  const text = args.join(' ').trim();
+  const voice = flags.voice === true;
+  const usage = '用法：nimblehand desktop assist ("点击 保存" | --voice) [--lang zh-CN|en-US] [--ocr] [--preview] [--json]';
+  if (voice === Boolean(text) || text.length > 140) throw new Error(usage);
+  for (const [key, value] of Object.entries(flags)) {
+    if (key === 'lang' && ['zh-CN', 'en-US'].includes(value)) continue;
+    if (!['voice', 'preview', 'ocr', 'json'].includes(key) || value !== true) throw new Error(usage);
+  }
+  const win = requireWindow(ctx.state);
+  if (!win.pid) throw new Error('请重新运行 desktop use 选中窗口，再使用 assist');
+  if (voice) process.stderr.write('提示音后说「点击 / 标出」加名称，或 “click / mark” + label (en-US)…\n');
+  const res = await runPs({
+    action: 'assist', hwnd: win.hwnd, pid: win.pid, text, voice,
+    lang: flags.lang, ocr: !!flags.ocr, preview: !!flags.preview
+  });
+  if (flags.json) {
+    process.stdout.write(JSON.stringify(res, null, 2) + '\n');
+    return;
+  }
+  const status = { preview: '仅预览', cancelled: '已取消', clicked: '已点击' };
+  const detail = res.label ? `：${res.label}（${res.source}，${res.x},${res.y}）` : '';
+  process.stdout.write(`${status[res.status]}${detail}\n`);
 }
 
 async function cmdClick(ctx) {
@@ -271,7 +298,7 @@ async function cmdApp(ctx) {
   const res = await runPs({ action: 'launch', target: name });
   process.stdout.write(`已启动 ${name}（pid ${res.pid}）\n`);
   if (res.hwnd) {
-    ctx.state.desktop = { hwnd: res.hwnd, title: res.title || name, generation: 0, refs: {} };
+    ctx.state.desktop = { hwnd: res.hwnd, pid: res.pid, title: res.title || name, generation: 0, refs: {} };
     writeState(ctx.state);
     process.stdout.write(`已选中窗口：${res.title || name}\n`);
   }
@@ -289,6 +316,7 @@ module.exports = {
   cmdWindows,
   cmdUse,
   cmdSnap,
+  cmdAssist,
   cmdClick,
   cmdSet,
   cmdType,

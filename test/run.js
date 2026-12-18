@@ -235,6 +235,16 @@ async function main() {
     assert.strictEqual(flags.json, true);
   });
 
+  await test('assist 只接受一种输入，不允许绕开确认或静默误开麦克风', async () => {
+    const { cmdAssist } = require('../src/desktop');
+    for (const argv of [[], ['--voice', 'click Save'], ['--voice=false'], ['--voice', '--lang'],
+      ['--voice', '--lang', 'fr-FR'], ['click Save', '--yes'], ['click Save', '--preview=false']]) {
+      const { positionals: args, flags } = parseArgs(argv);
+      await assert.rejects(cmdAssist({ args, flags, state: {} }), /用法/);
+    }
+    await assert.rejects(cmdAssist({ args: ['mark Save'], flags: {}, state: { desktop: { hwnd: 1 } } }), /desktop use/);
+  });
+
   await test('按键解析覆盖命名键与组合键', () => {
     assert.strictEqual(resolveKey('enter').key, 'Enter');
     assert.strictEqual(resolveKey('a').code, 'KeyA');
@@ -403,6 +413,12 @@ async function main() {
   });
 
   if (process.platform === 'win32') {
+    await test('assist 中英文意图、停止词、敏感操作、歧义和目标变化保护', () => {
+      require('child_process').execFileSync('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'assist.ps1')
+      ], { windowsHide: true, timeout: 15000 });
+    });
+
     await test('桌面通道返回窗口列表', async () => {
       const { runPs } = require('../src/desktop');
       const res = await runPs({ action: 'windows' });

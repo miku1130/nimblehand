@@ -7,7 +7,7 @@ const { withDaemon } = require('./client');
 
 const VERSION = require('../package.json').version;
 
-const VALUE_FLAGS = new Set(['--max', '--depth', '--tab', '--via', '--out']);
+const VALUE_FLAGS = new Set(['--max', '--depth', '--tab', '--via', '--out', '--lang']);
 
 const BROWSER_COMMANDS = {
   tabs: () => require('./browser').cmdTabs,
@@ -30,6 +30,7 @@ const DESKTOP_COMMANDS = {
   windows: () => require('./desktop').cmdWindows,
   use: () => require('./desktop').cmdUse,
   snap: () => require('./desktop').cmdSnap,
+  assist: () => require('./desktop').cmdAssist,
   click: () => require('./desktop').cmdClick,
   set: () => require('./desktop').cmdSet,
   type: () => require('./desktop').cmdType,
@@ -63,6 +64,11 @@ DESKTOP  (any Windows app via UI Automation)
   desktop windows                list visible windows
   desktop use <n|title>          select a window
   desktop snap [--depth N]       snapshot with @wN refs
+  desktop assist "mark Save"     highlight a label without clicking
+  desktop assist "click Save"    locate a label and ask before clicking
+  desktop assist --voice         listen once offline (--lang zh-CN|en-US)
+                                 --ocr reads window pixels instead of controls
+                                 --preview locates without clicking
   desktop click <@wN>            invoke / toggle / select, else real mouse
   desktop set <@wN> <text>       write into a control
   desktop type <text>            type into the focused control

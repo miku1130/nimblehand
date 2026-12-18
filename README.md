@@ -4,7 +4,7 @@
 
 No virtual browser. No lost cookies. No restarting Edge with a debug flag.
 
-[中文](README.zh-CN.md) · [![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white)](https://nodejs.org) [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?logo=windows&logoColor=white)](#requirements) [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE) ![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
+[中文](README.zh-CN.md) · [![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white)](https://nodejs.org) [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?logo=windows&logoColor=white)](#requirements) [![License](https://img.shields.io/badge/license-MIT%20%2B%20Apache--2.0-blue)](LICENSE) ![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
 
 ```bash
 nimblehand browser snap        # interactive elements, with refs
@@ -247,7 +247,23 @@ nimblehand desktop click @w9
 nimblehand desktop set @w4 "hello"
 ```
 
-Prefer `click @wN` and `set @wN`: they wait for the target to exist and work even when the window is behind another. Use `desktop shot` plus coordinates only for canvas apps and anything that reports no tree.
+Prefer `click @wN` and `set @wN` when you have a ref. Use `desktop assist` to show the user the target before they decide whether to act.
+
+#### Mark or click by voice or text
+
+Select a non-minimized window with `desktop use`. Replace Save with the full name of a visible control:
+
+```powershell
+nimblehand desktop assist "mark Save"
+nimblehand desktop assist "click Save" --preview --json
+nimblehand desktop assist "click Save"
+nimblehand desktop assist --voice --lang en-US
+```
+
+- **Mark** and `--preview` draw a purple outline without clicking. **Click** opens a local confirmation dialog. Cancel is the default; Esc, losing focus or 20 seconds without confirmation cancels. With `--json`, check `status`: `preview`, `cancelled` or `clicked`.
+- Only `--voice` opens the default microphone. After the cue, say one command: `mark Save`, `click Save` or `stop`. For `--lang zh-CN`, say `标出保存`, `点击保存` or `取消`. Listening stops before the prompt. Install the corresponding Windows offline speech recognition pack or use text.
+- UI Automation matches a unique visible control by default. For canvases, explicitly pass `--ocr` to read whole lines with Windows OCR in the selected window only. `--lang` also selects the OCR language. Audio and frames stay in memory; nothing is uploaded. OCR clicks move the real pointer and recheck the text after hover.
+- Ambiguous, covered, changed or sensitive targets are refused. Label filters cannot catch every dangerous action. Check the window and outline yourself; never automate the prompt. These safeguards apply to `assist`, not the existing direct commands.
 
 ---
 
@@ -281,6 +297,7 @@ Both channels accept `--via ext` and `--via cdp` to force one when both are live
 | `windows` | List visible windows |
 | `use <n\|title>` | Select a window |
 | `snap [--depth N] [--max N]` | Accessibility tree with refs |
+| `assist <command or --voice> [--lang zh-CN\|en-US] [--ocr] [--preview]` | Highlight or confirm a click in the selected window |
 | `click <@wN>` | Invoke / toggle / select, else a real mouse click |
 | `set <@wN> <text>` | Write into a control |
 | `type <text>` | Type into the focused control |
@@ -506,4 +523,4 @@ If Nimblehand saved you some time, you can buy me a coffee. It goes straight int
 
 ## License
 
-[MIT](LICENSE)
+Nimblehand is MIT licensed. `desktop assist` adapts [OpenSkydive's intent and sensitive-label rules](https://github.com/Valen-Team/open-skydive/blob/08a2cd6163390f510f7b582719308aa66532abb5/desktop/voice-intent.mjs) (Apache-2.0) and [Freefall's](https://github.com/walidboulanouar/freefall/tree/8fc22dd0255aebf05d1aa777dd2920ebdcdd472a) stop phrases and target revalidation (MIT). See [licenses and attribution](LICENSE). No OpenAI Skydive account or service is required.

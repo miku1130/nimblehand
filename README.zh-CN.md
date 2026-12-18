@@ -4,7 +4,7 @@
 
 不用虚拟浏览器，不丢 Cookie，也不必带调试参数重启 Edge。
 
-[English](README.md) · [![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white)](https://nodejs.org) [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?logo=windows&logoColor=white)](#环境要求) [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE) ![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
+[English](README.md) · [![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white)](https://nodejs.org) [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?logo=windows&logoColor=white)](#环境要求) [![License](https://img.shields.io/badge/license-MIT%20%2B%20Apache--2.0-blue)](LICENSE) ![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
 
 ```bash
 nimblehand browser snap        # 生成带引用的可交互元素
@@ -246,7 +246,23 @@ nimblehand desktop click @w9
 nimblehand desktop set @w4 "内容"
 ```
 
-优先用 `click @wN` 和 `set @wN`：它们会等待目标出现，窗口被遮住也能工作。只有画布类应用和完全不暴露树的程序，才需要 `desktop shot` 配合坐标。
+有控件引用时优先用 `click @wN` 和 `set @wN`。要让用户先看到目标、再决定是否操作，用 `desktop assist`。
+
+#### 用语音或文字标出、点击
+
+先用 `desktop use` 选中窗口，保证它未最小化。将示例中的“保存”替换为窗口里的完整控件名：
+
+```powershell
+nimblehand desktop assist "标出 保存"
+nimblehand desktop assist "点击 保存" --preview --json
+nimblehand desktop assist "点击 保存"
+nimblehand desktop assist --voice --lang zh-CN
+```
+
+- **标出**和 `--preview` 只显示紫色边框，不点击。**点击**会弹出确认框，默认取消；按 Esc、切走或 20 秒不确认都会取消。`--json` 的 `status` 为 `preview`、`cancelled` 或 `clicked`，取消不是点击成功。
+- 只有 `--voice` 会打开默认麦克风。提示音后说一次“标出保存”“点击保存”或“取消”；英文用 `--lang en-US`，如 `mark Save`、`click Save`、`stop`。只听一条指令，确认阶段已关闭麦克风。需要对应的 Windows 离线语音识别包，未安装时可用文字。
+- 默认通过 Windows UIA 匹配唯一的可见控件。没有控件树时，显式加 `--ocr` 用 Windows OCR 在内存中读取所选窗口，按整行匹配；不截取整个桌面，不保存或上传画面、音频。`--lang` 也选择 OCR 语言。OCR 点击会移动真实鼠标，悬停后会重新识别。
+- 重名、被遮挡、确认时目标变化或命中敏感操作规则时拒绝点击。规则不能识别所有风险，请核对窗口和紫框，不要让代理代点确认。此保护仅适用于 `assist`，不改变原来的直接操作命令。
 
 ---
 
@@ -280,6 +296,7 @@ nimblehand desktop set @w4 "内容"
 | `windows` | 列出可见窗口 |
 | `use <序号\|标题>` | 选中窗口 |
 | `snap [--depth N] [--max N]` | 带引用的无障碍树 |
+| `assist <指令或 --voice> [--lang zh-CN\|en-US] [--ocr] [--preview]` | 在所选窗口标出目标，或确认后点击 |
 | `click <@wN>` | 优先 Invoke/Toggle/Select，否则真实鼠标点击 |
 | `set <@wN> <文本>` | 写入控件 |
 | `type <文本>` | 向焦点控件输入 |
@@ -501,4 +518,4 @@ tools/        图标生成器
 
 ## 许可
 
-[MIT](LICENSE)
+Nimblehand 采用 MIT。`desktop assist` 移植了 [OpenSkydive 的指令和敏感词规则](https://github.com/Valen-Team/open-skydive/blob/08a2cd6163390f510f7b582719308aa66532abb5/desktop/voice-intent.mjs)（Apache-2.0）和 [Freefall](https://github.com/walidboulanouar/freefall/tree/8fc22dd0255aebf05d1aa777dd2920ebdcdd472a) 的停止词与目标复核逻辑（MIT）。见 [许可和署名](LICENSE)。不依赖 OpenAI Skydive 的服务或账号。

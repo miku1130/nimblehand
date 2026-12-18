@@ -74,6 +74,12 @@ Native apps expose their controls through UI Automation. Prefer `click @wN` and 
 
 `desktop use <n>` refers to the numbering from the last `desktop windows`; window order shifts, so re-run `windows` if refs stop matching. A `ref-stale` error means the layout moved — snap again rather than retrying the same ref.
 
+### Guided desktop control
+
+After `desktop use`, `nimblehand desktop assist "mark Save"` highlights one exact, visible label. `nimblehand desktop assist "点击 保存" --preview --json` only previews. Remove `--preview` only if the user wants an action: a native prompt asks the user to confirm. **Never automate that prompt.** Check `status` (`preview`, `cancelled`, `clicked`) and take a fresh snapshot before continuing.
+
+Only when the user explicitly requests voice input, use `nimblehand desktop assist --voice --lang zh-CN` or `--lang en-US`. After the cue, say `标出` / `点击` or `mark` / `click` plus a label, or `取消` / `stop`. It listens once, not during confirmation. UIA is the default. For a canvas without UIA, `--ocr` explicitly reads the selected window in memory and matches a whole line. Stop on sensitive, ambiguous, covered or changed targets. Do not retry with coordinates.
+
 ## Refs are cheap, snapshots are cheap
 
 A snapshot is a few KB. A wrong click costs a lot more. **Snapshot before acting, snapshot after acting.** If a ref is rejected as stale, the page navigated or the window was rebuilt — snap again rather than guessing.
