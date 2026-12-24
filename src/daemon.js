@@ -72,13 +72,13 @@ function forwardToExtension(conn, msg) {
 
 async function handleCli(conn, msg) {
   if (msg.op === 'hello') {
-    // 无条件设置：不带 --via 时必须清掉上一条命令留下的偏好
-    router.setPreference(msg.via);
+    // 并发命令不能共享 --via，否则一次显式调试会让其他命令也触发授权。
+    conn.meta.via = msg.via;
     conn.send(JSON.stringify({
       id: msg.id,
       ok: true,
       pid: process.pid,
-      browser: router.describe(extConn),
+      browser: router.describe(extConn, conn.meta.via),
       ext: { connected: Boolean(extConn && !extConn.closed), info: extConn ? extConn.meta.info || {} : {} }
     }));
     return;
@@ -97,9 +97,12 @@ async function handleCli(conn, msg) {
       conn.send(JSON.stringify({ id: msg.id, ok: true, already: true }));
       return;
     }
+    if (!router.hasLiveDirect() || !extensionEverSeen()) {
+      conn.send(JSON.stringify({ id: msg.id, ok: false, error: 'extension-not-connected' }));
+      return;
+    }
     try {
-      const upstream = await router.getDirect();
-      await upstream.raw('Extensions.loadUnpacked', { path: paths.extDir });
+      await router.direct.raw('Extensions.loadUnpacked', { path: paths.extDir });
       conn.send(JSON.stringify({ id: msg.id, ok: true }));
     } catch (err) {
       conn.send(JSON.stringify({ id: msg.id, ok: false, error: err.message }));
@@ -119,7 +122,7 @@ async function handleCli(conn, msg) {
   }
 
   const extLive = Boolean(extConn && !extConn.closed);
-  const useExt = router.prefer !== 'cdp' && extLive;
+  const useExt = conn.meta.via !== 'cdp' && extLive;
   if (useExt) {
     forwardToExtension(conn, msg);
     return;
@@ -129,12 +132,12 @@ async function handleCli(conn, msg) {
   // 「是否允许远程调试?」，而且它连的可能是另一个浏览器实例。
   // 注意这里连「已有一条活的调试连接」也不再复用——那同样是悄悄换了通道，
   // 用户看到的仍是「扩展明明装过，怎么跑到别的地方去了」。
-  if (!extLive && router.prefer !== 'cdp' && extensionEverSeen()) {
+  if (!extLive && conn.meta.via !== 'cdp' && extensionEverSeen()) {
     conn.send(JSON.stringify({ id: msg.id, ok: false, error: 'extension-not-connected' }));
     return;
   }
 
-  if (router.prefer === 'ext' && !extLive) {
+  if (conn.meta.via === 'ext' && !extLive) {
     conn.send(JSON.stringify({ id: msg.id, ok: false, error: 'extension-not-connected' }));
     return;
   }
@@ -190,7 +193,6 @@ function onConnection(conn) {
       if (msg.op === 'hello' && conn.meta.role === 'ext') {
         extConn = conn;
         conn.meta.info = msg.info || {};
-        router.prefer = null;
         // 留下「这台机器装过扩展」的痕迹：守护进程重启后，CLI 靠它决定
         // 是该等扩展重连，还是直接告诉用户去装扩展
         try { fs.writeFileSync(paths.extMarker, new Date().toISOString() + '\n'); } catch (_) { /* 只影响等待策略 */ }

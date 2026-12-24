@@ -179,6 +179,21 @@ async function main() {
   const { parseArgs } = require('../src/cli');
   const { resolveKey } = require('../src/browser');
 
+  await test('已配对的扩展离线时，已有 CDP 连接不应跳过扩展恢复', () => {
+    const { BrowserRouter } = require('../src/cdp');
+    const { paths } = require('../src/config');
+    const marker = paths.extMarker;
+    try {
+      paths.extMarker = __filename;
+      const router = new BrowserRouter();
+      router.direct = { dead: false };
+      assert.equal(router.describe(null, 'cdp').mode, 'cdp');
+      const status = router.describe(null);
+      assert.equal(status.mode, 'extension-pending');
+      assert.equal(status.connected, false);
+    } finally { paths.extMarker = marker; }
+  });
+
   await test('快照只保留可交互节点', () => {
     const nodes = [
       { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: '' }, childIds: ['2', '3'] },
@@ -306,7 +321,7 @@ async function main() {
   const rpcRoundTrip = await test('守护进程转发 CLI ↔ 扩展', async () => {
     const daemon = spawn(process.execPath, [path.join(ROOT, 'src', 'daemon.js')], {
       stdio: 'ignore',
-      env: { ...process.env, NIMBLEHAND_PORT: String(port), HOME: home, USERPROFILE: home }
+      env: { ...process.env, NIMBLEHAND_PORT: String(port), HOME: home, USERPROFILE: home, LOCALAPPDATA: home }
     });
 
     try {
@@ -394,6 +409,24 @@ async function main() {
         setTimeout(() => cli.send(JSON.stringify({ id: 5, op: 'group', tabId: 7 })), 100);
       });
       assert.strictEqual(groupedViaCdp.grouped, true, '--via cdp 时标签组仍应走扩展');
+
+      // 另一个客户端指定 CDP，不得改变这个客户端的路由。
+      const { rpc } = require('../src/client');
+      const peer = new WebSocket(`${wsBase}&role=cli`);
+      await new Promise((resolve, reject) => {
+        peer.addEventListener('open', resolve);
+        peer.addEventListener('error', reject);
+      });
+      await rpc(peer, { op: 'hello' });
+      await rpc(cli, { op: 'hello', via: 'cdp' });
+      const reply = await rpc(peer, { op: 'cdp', tabId: 1, method: 'Page.getFrameTree' });
+      assert.equal(reply.result.echo, 'Page.getFrameTree');
+      peer.close();
+      const closed = new Promise(resolve => ext.addEventListener('close', resolve));
+      ext.close();
+      await closed;
+      const repair = await rpc(cli, { op: 'repair-extension' });
+      assert.equal(repair.error, 'extension-not-connected', '没有现成连接时，修复不能发起调试');
 
       // 错误令牌必须被拒
       const rejected = await new Promise((resolve) => {

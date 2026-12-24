@@ -306,17 +306,6 @@ class BrowserRouter {
   constructor() {
     this.direct = null;
     this.directInfo = null;
-    this.prefer = null;
-  }
-
-  /**
-   * --via 是「这一条命令」的偏好，不是持久设置。
-   * 每条命令的 hello 都会重设一次，所以不传时必须清空；
-   * 否则一条 `--via cdp` 会把守护进程粘在调试端口上，之后每条默认命令都弹窗。
-   */
-  setPreference(via) {
-    if (via === 'ext' || via === 'cdp') this.prefer = via;
-    else this.prefer = null;
   }
 
   hasExtension(conn) {
@@ -414,40 +403,26 @@ class BrowserRouter {
    *
    * 强制 --via ext / --via cdp 时按指定通道报告，不漏报也不虚报。
    */
-  describe(extConn) {
+  describe(extConn, via) {
     const ext = this.hasExtension(extConn);
-    const live = Boolean(this.direct && !this.direct.dead);
-    const hasPort = Boolean(findDebugPort());
-    const cdpOk = live || hasPort;
     const info = ext ? (extConn.meta.info || {}) : (this.directInfo ? { browser: this.directInfo.browser } : {});
-
-    if (this.prefer === 'ext') {
+    if (via === 'ext') {
       return { connected: ext, mode: ext ? 'extension' : null, extension: ext, preferred: 'ext', info };
     }
-    if (this.prefer === 'cdp') {
-      return {
-        connected: cdpOk,
-        mode: live ? 'cdp' : hasPort ? 'cdp-idle' : null,
-        extension: ext,
-        preferred: 'cdp',
-        info
-      };
+    if (via !== 'cdp') {
+      if (ext) return { connected: true, mode: 'extension', extension: true, info };
+      // 已有的调试连接可以修复扩展，但不能替代离线的扩展执行命令。
+      if (extensionEverSeen()) {
+        return { connected: false, mode: 'extension-pending', extension: false, waiting: true, info };
+      }
     }
-
-    if (ext) {
-      return { connected: true, mode: 'extension', extension: true, info };
-    }
-
-    // 装过扩展但还没连上：报「待重连」，让 CLI 先等，而不是新建一条调试端口
-    // 连接触发授权弹窗。等不到时再自动把扩展装回去，然后接着等。
-    if (!live && extensionEverSeen()) {
-      return { connected: false, mode: 'extension-pending', extension: false, waiting: true, info };
-    }
-
+    const live = this.hasLiveDirect();
+    const connected = live || Boolean(findDebugPort());
     return {
-      connected: cdpOk,
-      mode: live ? 'cdp' : hasPort ? 'cdp-idle' : null,
-      extension: false,
+      connected,
+      mode: live ? 'cdp' : connected ? 'cdp-idle' : null,
+      extension: ext,
+      preferred: via === 'cdp' ? 'cdp' : undefined,
       info
     };
   }
@@ -457,7 +432,8 @@ class BrowserRouter {
 
 class DaemonChannel {
   constructor(ws, info) {
-    this.kind = info.extension ? 'extension' : 'cdp';
+    this.via = info.preferred;
+    this.kind = info.mode === 'extension' ? 'extension' : 'cdp';
     this.ws = ws;
     this.info = info.info || {};
     this.tabId = null;
@@ -490,6 +466,7 @@ class DaemonChannel {
     const { connect } = require('./client');
     try { this.ws.close(); } catch (_) { /* 已断开 */ }
     this.ws = await connect();
+    if (this.via) await rpc(this.ws, { op: 'hello', via: this.via });
   }
 
   /**
@@ -514,7 +491,7 @@ class DaemonChannel {
       await sleep(300);
       let hello;
       try {
-        hello = await rpc(this.ws, { op: 'hello' });
+        hello = await rpc(this.ws, { op: 'hello', via: this.via });
       } catch (_) {
         try { await this._reconnect(); } catch (_) { return false; }
         continue;
@@ -658,12 +635,9 @@ async function openChannel({ via } = {}) {
   if (!hello.ok || !hello.browser || !hello.browser.connected) {
     try { ws.close(); } catch (_) { /* 忽略 */ }
 
-    // 等到最后仍没有扩展：已经自动装过一次还是没起来，说明是权限或人工确认
-    // 卡住了（例如浏览器要求重新确认扩展权限）。这时候给出具体动作，
-    // 而不是含糊地报「未连接」。
     if (via !== 'cdp') {
       throw new Error([
-        '浏览器扩展没有连上（已自动重装过一次仍未恢复）。',
+        '浏览器扩展未能自动重连。',
         '按顺序检查：',
         `  1) 打开 edge://extensions，看 nimblehand 是否在列表里`,
         `  2) 不在就点「加载解压缩的扩展」，选目录：${paths.extDir}`,

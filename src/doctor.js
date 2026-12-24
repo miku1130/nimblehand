@@ -81,7 +81,7 @@ async function run() {
       const { extensionPresentInBrowser } = require('./cdp');
       const presence = extensionPresentInBrowser();
       if (presence === 'missing') {
-        line(false, '浏览器扩展', `不在浏览器列表里（重跑任意命令会自动装回）· ${paths.extDir}`);
+        line(false, '浏览器扩展', `未找到扩展记录，若未自动恢复，请加载解压缩的扩展 · ${paths.extDir}`);
       } else {
         line(false, '浏览器扩展', '已安装但当前离线 · 打开一次扩展图标即可重连');
       }
